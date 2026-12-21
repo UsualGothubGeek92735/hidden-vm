@@ -16,6 +16,8 @@ whatever you install).
 
 - Encrypted container named `*.mp4` (LUKS on Linux, encrypted disk image on macOS)
 - OS picker: Windows 11, or Linux (Debian / Ubuntu / Fedora / custom URL) with the ISO downloaded for you
+- Multi-OS vaults: sideload one or many OSes, each with its own disk, chosen from a boot menu
+- Driver installer for Windows guests (`install-drivers.ps1`): all virtio drivers in one go
 - VM disk, configs and ISOs all live *inside* the container
 - `install` / `update` / `delete` / `unsupported mode` menu
 - Unsupported mode: bypass Windows 11 hardware checks (TPM, Secure Boot, RAM, CPU)
@@ -74,6 +76,36 @@ If you'd rather not run the launcher by hand, install the systemd watcher:
 From then on, the VM starts by itself the moment the vault is mounted
 (a systemd user path unit watches the mountpoint). Disable it with
 `systemctl --user disable --now vault-autoboot.path`.
+
+## Multiple OSes
+
+Every install can sideload more than one OS. Each entry gets its own disk
+(`disk-<name>.qcow2`) and ISO, tracked in `vms.conf` inside the vault:
+
+```
+windows|disk-windows.qcow2|Win11_Arm64_en-us.iso
+linux|disk-linux.qcow2|debian-13.8.0-arm64-netinst.iso
+```
+
+The launcher is a small boot menu:
+
+```bash
+~/vault/launch-vm.sh            # menu (or first entry when non-interactive)
+~/vault/launch-vm.sh linux      # boot a specific entry directly
+```
+
+## Drivers (Windows guests)
+
+`install-drivers.ps1` is placed in the vault. Inside the Windows guest,
+with the driver ISO attached, run it **as Administrator**:
+
+```powershell
+D:\install-drivers.ps1    # or wherever the vault ISO appears
+```
+
+It pnputil-installs every `w11\ARM64` (or `amd64`) virtio driver: display,
+network, balloon, serial and friends. Keyboard, mouse and USB are inbox
+drivers in Windows, nothing to install there.
 
 ## Unsupported mode
 
