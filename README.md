@@ -62,6 +62,18 @@ sudo umount ~/vault && sudo cryptsetup close vault
 
 On macOS the container is mounted with `hdiutil attach ~/holiday.mp4`.
 
+## Auto-boot on mount (Linux)
+
+If you'd rather not run the launcher by hand, install the systemd watcher:
+
+```bash
+./extras/setup-autoboot.sh
+```
+
+From then on, the VM starts by itself the moment the vault is mounted
+(a systemd user path unit watches the mountpoint). Disable it with
+`systemctl --user disable --now vault-autoboot.path`.
+
 ## Unsupported mode
 
 Windows 11 refuses to install on many devices (no TPM 2.0, no Secure Boot,
