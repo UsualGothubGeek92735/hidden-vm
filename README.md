@@ -15,6 +15,7 @@ whatever you install).
 ## Features
 
 - Encrypted container named `*.mp4` (LUKS on Linux, encrypted disk image on macOS)
+- OS picker: Windows 11, or Linux (Debian / Ubuntu / Fedora / custom URL) with the ISO downloaded for you
 - VM disk, configs and ISOs all live *inside* the container
 - `install` / `update` / `delete` / `unsupported mode` menu
 - Unsupported mode: bypass Windows 11 hardware checks (TPM, Secure Boot, RAM, CPU)

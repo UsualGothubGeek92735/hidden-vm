@@ -224,6 +224,88 @@ download_extras() {
     fi
 }
 
+# ------------------------------------------------------------ OS selection
+latest_from_listing() {  # url grep-regex
+    curl -sL "$1" | grep -oE "$2" | sort -V | tail -n1
+}
+
+resolve_iso_url() {  # distro arm-name x86-name
+    local d="$1" suffix
+    case "$GUEST_ARCH" in
+        aarch64) suffix="$2" ;;
+        x86_64)  suffix="$3" ;;
+        *) die "ISO picker does not know arch $GUEST_ARCH" ;;
+    esac
+    case "$d" in
+        debian)
+            local base="https://cdimage.debian.org/debian-cd/current/$suffix/iso-cd" f
+            f=$(latest_from_listing "$base/" "debian-[0-9.]+-$suffix-netinst\\.iso")
+            [ -n "$f" ] && echo "$base/$f" ;;
+        ubuntu)
+            local base="https://cdimage.ubuntu.com/ubuntu/releases/24.04/release" f
+            f=$(latest_from_listing "$base/" "ubuntu-[0-9.]+-desktop-$suffix\\.iso")
+            [ -z "$f" ] && f=$(latest_from_listing "$base/" "ubuntu-[0-9.]+-live-server-$suffix\\.iso")
+            [ -n "$f" ] && echo "$base/$f" ;;
+        fedora)
+            local rel base f
+            rel=$(curl -sL "https://download.fedoraproject.org/pub/fedora/linux/releases/" \
+                  | grep -oE 'href="[0-9]+/"' | tr -dc '0-9\n' | sort -n | tail -1)
+            base="https://download.fedoraproject.org/pub/fedora/linux/releases/$rel/Workstation/$suffix/iso"
+            f=$(latest_from_listing "$base/" 'Fedora-Workstation-Live[^"]*\.iso')
+            [ -n "$f" ] && echo "$base/$f" ;;
+    esac
+}
+
+choose_os() {
+    echo
+    msg "Which OS do you want to install into the vault?"
+    echo "  1) Windows 11"
+    echo "  2) Linux"
+    echo "  3) Skip (I'll add the ISO myself)"
+    printf 'Choice [3]: '; read -r c
+    case "$c" in
+        1)
+            echo
+            echo "Microsoft's download links are session-bound, so the Windows ISO"
+            echo "cannot be fetched automatically. Download it in a browser from:"
+            echo "  https://www.microsoft.com/software-download/windows11arm64"
+            local found
+            found=$(ls "$HOME"/Downloads/*Win11*[Aa]rm64*.iso 2>/dev/null | head -n1 || true)
+            [ -z "$found" ] && found=$(ls "$HOME"/Downloads/Win11*.iso 2>/dev/null | head -n1 || true)
+            if [ -n "$found" ] && [ -f "$found" ]; then
+                printf 'Found %s - copy it into the vault now? [Y/n]: ' "$found"; read -r a
+                case "$a" in
+                    n|N) ;;
+                    *) cp "$found" "$MOUNTPOINT/"; msg "Copied $(basename "$found")" ;;
+                esac
+            else
+                warn "No Windows ISO found in ~/Downloads. Save it there, then re-run update."
+            fi ;;
+        2)
+            echo
+            msg "Which Linux distro?"
+            echo "  1) Debian (netinst)"
+            echo "  2) Ubuntu (LTS desktop)"
+            echo "  3) Fedora (Workstation)"
+            echo "  4) Other - I'll paste a URL"
+            printf 'Choice: '; read -r d
+            local url=""
+            case "$d" in
+                1) url=$(resolve_iso_url debian arm64 amd64) ;;
+                2) url=$(resolve_iso_url ubuntu arm64 amd64) ;;
+                3) url=$(resolve_iso_url fedora aarch64 x86_64) ;;
+                4) printf 'ISO URL: '; read -r url ;;
+            esac
+            [ -n "$url" ] || die "Could not resolve an ISO URL."
+            msg "Downloading $url"
+            curl -L --fail --retry 5 --retry-all-errors \
+                 -o "$MOUNTPOINT/$(basename "$url")" "$url" \
+                 || die "Download failed - try again or download it manually."
+            ;;
+        *) msg "Skipped ISO selection." ;;
+    esac
+}
+
 print_next_steps() {
     cat <<EOF
 
@@ -257,6 +339,7 @@ cmd_install() {
     container_open
     PASSPHRASE=""
     download_extras
+    choose_os
     write_launcher
     write_bypass_helper
     save_conf
