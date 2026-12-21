@@ -1,0 +1,8 @@
+# ISO / VM artifacts that must never land in the repo
+*.iso
+*.mp4
+*.qcow2
+*.fd
+*.sparseimage
+*.log
+mon.sock

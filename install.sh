@@ -1,0 +1,371 @@
+#!/usr/bin/env bash
+# hidden-vm installer - a whole computer hidden inside a *.mp4 file
+# https://github.com/UsualGothubGeek92735/hidden-vm
+set -euo pipefail
+
+VERSION="0.1.0"
+STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hidden-vm"
+CONF="$STATE_DIR/settings.conf"
+DEFAULT_CONTAINER="$HOME/holiday.mp4"
+DEFAULT_SIZE="40G"
+VIRTIO_URL="https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win.iso"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# ---------------------------------------------------------------- utilities
+msg()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
+die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
+
+detect_os() {
+    case "$(uname -s)" in
+        Linux)
+            if grep -qi microsoft /proc/version 2>/dev/null; then echo wsl; else echo linux; fi ;;
+        Darwin) echo macos ;;
+        *) echo unknown ;;
+    esac
+}
+OS="$(detect_os)"
+
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    aarch64|arm64) GUEST_ARCH="aarch64" ;;
+    x86_64|amd64)  GUEST_ARCH="x86_64"  ;;
+    *) GUEST_ARCH="$HOST_ARCH" ;;
+esac
+
+load_conf() {
+    CONTAINER="$DEFAULT_CONTAINER"; MOUNTPOINT="$HOME/vault"
+    SIZE="$DEFAULT_SIZE"; UNSUPPORTED="off"
+    if [ -f "$CONF" ]; then
+        # shellcheck disable=SC1090
+        . "$CONF"
+    fi
+}
+
+save_conf() {
+    mkdir -p "$STATE_DIR"
+    {
+        echo "CONTAINER=\"$CONTAINER\""
+        echo "MOUNTPOINT=\"$MOUNTPOINT\""
+        echo "SIZE=\"$SIZE\""
+        echo "UNSUPPORTED=\"$UNSUPPORTED\""
+    } > "$CONF"
+}
+
+vault_mounted() { mountpoint -q "$MOUNTPOINT" 2>/dev/null || [ -d "$MOUNTPOINT" ] && ls "$MOUNTPOINT" >/dev/null 2>&1 && [ -n "$(ls -A "$MOUNTPOINT" 2>/dev/null)" ]; }
+
+on_linux() { [ "$OS" = linux ] || [ "$OS" = wsl ]; }
+
+check_deps() {
+    local missing=()
+    if on_linux; then
+        for c in cryptsetup qemu-img curl mkfs.ext4; do
+            command -v "$c" >/dev/null || missing+=("$c")
+        done
+        command -v "qemu-system-$GUEST_ARCH" >/dev/null || missing+=("qemu-system-$GUEST_ARCH")
+        [ ${#missing[@]} -eq 0 ] || die "Missing: ${missing[*]}
+Install (Debian/Ubuntu): sudo apt install cryptsetup-bin qemu-system qemu-utils curl e2fsprogs
+For 64-bit ARM guests also: sudo apt install qemu-system-arm qemu-efi-aarch64
+For x86 guests: sudo apt install qemu-system-x86 ovmf"
+    elif [ "$OS" = macos ]; then
+        command -v qemu-system-"$GUEST_ARCH" >/dev/null || die "QEMU missing. Run: brew install qemu"
+        command -v hdiutil >/dev/null || die "hdiutil missing (should ship with macOS)"
+    else
+        die "Unsupported platform: $(uname -s). On Windows, run this script inside WSL2 (wsl --install Ubuntu)."
+    fi
+}
+
+# ------------------------------------------------------- container handling
+read_passphrase() {
+    local p1 p2
+    printf 'Choose a passphrase for the container: ' >&2; read -rs p1; echo >&2
+    printf 'Repeat it: ' >&2; read -rs p2; echo >&2
+    [ "$p1" = "$p2" ] || die "Passphrases did not match."
+    [ -n "$p1" ] || die "Empty passphrase is not allowed."
+    printf '%s' "$p1"
+}
+
+container_create() {
+    [ -e "$CONTAINER" ] && die "$CONTAINER already exists - refusing to overwrite."
+    msg "Creating sparse container $CONTAINER ($SIZE)"
+    truncate -s "$SIZE" "$CONTAINER"
+    if on_linux; then
+        printf '%s' "$PASSPHRASE" | cryptsetup luksFormat --batch-mode --key-file - "$CONTAINER"
+    elif [ "$OS" = macos ]; then
+        hdiutil create -type SPARSE -fs APFS -volname vault \
+            -encryption AES-256 -stdinpass -size "$SIZE" "$CONTAINER" >/dev/null
+        [ -e "$CONTAINER.sparseimage" ] && mv "$CONTAINER.sparseimage" "$CONTAINER"
+    fi
+}
+
+container_open() {
+    mkdir -p "$MOUNTPOINT"
+    if on_linux; then
+        printf '%s' "$PASSPHRASE" | cryptsetup open --key-file - "$CONTAINER" vault
+        if ! blkid /dev/mapper/vault | grep -q ext4; then
+            mkfs.ext4 -q /dev/mapper/vault
+        fi
+        sudo mount /dev/mapper/vault "$MOUNTPOINT"
+        sudo chown "$USER:$USER" "$MOUNTPOINT" 2>/dev/null || true
+    elif [ "$OS" = macos ]; then
+        printf '%s' "$PASSPHRASE" | hdiutil attach -stdinpass -mountpoint "$MOUNTPOINT" "$CONTAINER" >/dev/null
+    fi
+}
+
+container_close() {
+    if on_linux; then
+        mountpoint -q "$MOUNTPOINT" && sudo umount "$MOUNTPOINT"
+        [ -e /dev/mapper/vault ] && sudo cryptsetup close vault
+    elif [ "$OS" = macos ]; then
+        hdiutil detach "$MOUNTPOINT" >/dev/null 2>&1 || true
+    fi
+}
+
+ask_passphrase_for_open() {
+    local p
+    printf 'Container passphrase: ' >&2; read -rs p; echo >&2
+    PASSPHRASE="$p"
+}
+
+# ------------------------------------------------------------ launcher file
+write_launcher() {
+    local f="$MOUNTPOINT/launch-vm.sh"
+    cat > "$f" <<'LAUNCH'
+#!/usr/bin/env bash
+# Launch the hidden VM. Generated by hidden-vm.
+set -euo pipefail
+VMDIR="$(cd "$(dirname "$0")" && pwd)"
+RAM="${RAM:-2G}"
+CPUS="${CPUS:-2}"
+HOST_ARCH="$(uname -m)"
+case "$HOST_ARCH" in
+    aarch64|arm64) GUEST_ARCH="aarch64" ;;
+    x86_64|amd64)  GUEST_ARCH="x86_64" ;;
+    *) GUEST_ARCH="$HOST_ARCH" ;;
+esac
+QEMU="qemu-system-$GUEST_ARCH"
+command -v "$QEMU" >/dev/null || { echo "Missing $QEMU - install QEMU first."; exit 1; }
+
+# UEFI firmware
+FW=""
+if [ "$GUEST_ARCH" = aarch64 ]; then
+    for f in /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
+             /opt/homebrew/share/qemu/edk2-aarch64-code.fd /usr/local/share/qemu/edk2-aarch64-code.fd; do
+        [ -f "$f" ] && FW="$f" && break
+    done
+else
+    for f in /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd \
+             /usr/share/edk2/x64/OVMF_CODE.fd /opt/homebrew/share/qemu/edk2-x86_64-code.fd \
+             /usr/local/share/qemu/edk2-x86_64-code.fd; do
+        [ -f "$f" ] && FW="$f" && break
+    done
+fi
+[ -n "$FW" ] || { echo "UEFI firmware not found."; exit 1; }
+
+VARS="$VMDIR/uefi_vars.fd"
+[ -f "$VARS" ] || dd if=/dev/zero of="$VARS" bs=1M count=64 status=none
+
+ACCEL=()
+MACHINE=()
+if [ "$(uname -s)" = Darwin ]; then
+    ACCEL=(-accel hvf -cpu host)
+    DISPLAY_OPT=(-display cocoa)
+else
+    MACHINE=(-M virt,highmem=off)
+    [ "$GUEST_ARCH" = x86_64 ] && MACHINE=()
+    if [ -r /dev/kvm ]; then ACCEL=(-accel kvm -cpu host); else ACCEL=(-cpu max); fi
+    DISPLAY_OPT=(-display "${QEMU_DISPLAY:-gtk}")
+fi
+
+DISK="$VMDIR/disk.qcow2"
+[ -f "$DISK" ] || qemu-img create -f qcow2 "$DISK" 30G
+
+ISO_OPTS=()
+n=0
+for iso in "$VMDIR"/*.iso; do
+    [ -f "$iso" ] || continue
+    ISO_OPTS+=(-drive "file=$iso,media=cdrom,if=none,id=cd$n")
+    ISO_OPTS+=(-device "usb-storage,drive=cd$n")
+    n=$((n+1))
+done
+
+exec "$QEMU" "${MACHINE[@]}" ${ACCEL[@]:-} -smp "$CPUS" -m "$RAM" \
+    -drive "if=pflash,format=raw,readonly=on,file=$FW" \
+    -drive "if=pflash,format=raw,file=$VARS" \
+    -drive "file=$DISK,if=virtio" \
+    "${ISO_OPTS[@]:-}" \
+    -nic "user,model=virtio-net-pci" \
+    -device qemu-xhci -device usb-kbd -device usb-tablet \
+    -device virtio-gpu-pci \
+    -monitor "unix:$VMDIR/mon.sock,server,nowait" \
+    -serial "file:$VMDIR/serial.log" \
+    "${DISPLAY_OPT[@]}"
+LAUNCH
+    chmod +x "$f"
+    msg "Wrote $f"
+}
+
+write_bypass_helper() {
+    local f="$MOUNTPOINT/bypass.cmd"
+    if [ "$UNSUPPORTED" = on ]; then
+        cp "$SCRIPT_DIR/extras/bypass.cmd" "$f"
+        msg "Unsupported mode ON - bypass.cmd placed in the vault"
+    else
+        rm -f "$f"
+    fi
+}
+
+download_extras() {
+    local iso="$MOUNTPOINT/virtio-win.iso"
+    if [ ! -f "$iso" ]; then
+        msg "Downloading virtio drivers (needed by Windows guests)"
+        curl -L --fail --retry 5 --retry-all-errors -o "$iso" "$VIRTIO_URL" \
+            || warn "Driver download failed - you can fetch it later from $VIRTIO_URL"
+    fi
+}
+
+print_next_steps() {
+    cat <<EOF
+
+$(msg "Done!")
+Container : $CONTAINER ($SIZE, sparse)
+Mounted   : $MOUNTPOINT
+Launcher  : $MOUNTPOINT/launch-vm.sh
+
+Next steps:
+  1. Put an OS ISO into $MOUNTPOINT
+     - Windows 11 Arm64: https://www.microsoft.com/software-download/windows11arm64
+     - Any Linux ISO works too
+  2. Boot it:      $MOUNTPOINT/launch-vm.sh
+  3. Lock again:   sudo umount $MOUNTPOINT && sudo cryptsetup close vault
+
+EOF
+}
+
+# ----------------------------------------------------------------- commands
+cmd_install() {
+    check_deps
+    load_conf
+    printf 'Container path [%s]: ' "$CONTAINER"; read -r ans; CONTAINER="${ans:-$CONTAINER}"
+    case "$CONTAINER" in *.mp4) ;; *) warn "Tip: an .mp4 extension is what makes it 'a video'." ;; esac
+    printf 'Size (e.g. 40G) [%s]: ' "$SIZE"; read -r ans; SIZE="${ans:-$SIZE}"
+    printf 'Mount point [%s]: ' "$MOUNTPOINT"; read -r ans; MOUNTPOINT="${ans:-$MOUNTPOINT}"
+
+    PASSPHRASE="$(read_passphrase)"
+    container_create
+    save_conf
+    container_open
+    PASSPHRASE=""
+    download_extras
+    write_launcher
+    write_bypass_helper
+    save_conf
+    print_next_steps
+}
+
+cmd_update() {
+    check_deps
+    load_conf
+    if git -C "$SCRIPT_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+        msg "Pulling the latest hidden-vm"
+        git -C "$SCRIPT_DIR" pull --ff-only
+    else
+        warn "Not a git checkout - skipping pull"
+    fi
+    if vault_mounted; then
+        write_launcher
+        write_bypass_helper
+    else
+        warn "Vault not mounted - only the local scripts were updated."
+        warn "Open it (cryptsetup open + mount) and run update again to refresh the launcher."
+    fi
+}
+
+cmd_delete() {
+    load_conf
+    [ -e "$CONTAINER" ] || die "$CONTAINER does not exist."
+    printf 'This will unmount and CLOSE %s.\n' "$CONTAINER"
+    printf 'Type DELETE to continue: '; read -r ans
+    [ "$ans" = DELETE ] || die "Aborted."
+    if [ -e /dev/mapper/vault ] || mountpoint -q "$MOUNTPOINT" 2>/dev/null; then
+        ask_passphrase_for_open   # not needed to close, kept for symmetry
+        container_close
+    fi
+    printf 'Also destroy the container file itself? [y/N]: '; read -r ans
+    if [ "$ans" = y ] || [ "$ans" = Y ]; then
+        rm -f "$CONTAINER"
+        msg "Container deleted."
+        rm -f "$CONF"
+    else
+        msg "Container kept at $CONTAINER (now closed)."
+    fi
+}
+
+cmd_unsupported() {
+    load_conf
+    if [ "${1:-}" = on ] || [ "${1:-}" = off ]; then
+        UNSUPPORTED="$1"
+    elif [ "$UNSUPPORTED" = on ]; then
+        UNSUPPORTED=off
+    else
+        UNSUPPORTED=on
+    fi
+    save_conf
+    msg "Unsupported mode: $UNSUPPORTED"
+    if vault_mounted; then
+        write_bypass_helper
+    else
+        warn "Vault not mounted - bypass.cmd will be written next time it is."
+    fi
+}
+
+cmd_status() {
+    load_conf
+    echo "hidden-vm $VERSION"
+    echo "platform   : $OS ($HOST_ARCH -> $GUEST_ARCH guest)"
+    echo "container  : $CONTAINER"
+    echo "mountpoint : $MOUNTPOINT"
+    echo "unsupported: $UNSUPPORTED"
+    if on_linux; then
+        [ -e /dev/mapper/vault ] && echo "vault      : OPEN" || echo "vault      : closed"
+    fi
+    mountpoint -q "$MOUNTPOINT" 2>/dev/null && echo "mounted    : yes" || echo "mounted    : no"
+}
+
+menu() {
+    while true; do
+        load_conf
+        cat <<EOF
+
+  hidden-vm $VERSION - a computer inside a .mp4
+
+  1) Install
+  2) Update
+  3) Delete
+  4) Unsupported mode (currently: $UNSUPPORTED)
+  5) Status
+  6) Quit
+EOF
+        printf 'Choice: '; read -r c
+        case "$c" in
+            1) cmd_install ;;
+            2) cmd_update ;;
+            3) cmd_delete ;;
+            4) cmd_unsupported ;;
+            5) cmd_status ;;
+            6|q) exit 0 ;;
+            *) warn "Invalid choice" ;;
+        esac
+    done
+}
+
+case "${1:-menu}" in
+    install)     cmd_install ;;
+    update)      cmd_update ;;
+    delete)      cmd_delete ;;
+    unsupported) shift; cmd_unsupported "$@" ;;
+    status)      cmd_status ;;
+    menu)        menu ;;
+    -v|--version) echo "hidden-vm $VERSION" ;;
+    *) die "Unknown command: $1 (use: install|update|delete|unsupported|status|menu)" ;;
+esac
