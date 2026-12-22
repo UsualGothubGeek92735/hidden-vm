@@ -181,7 +181,13 @@ fi
 NAME="${names[$idx]}"
 DISK="$VMDIR/${disks[$idx]}"
 ISO=""
-[ -n "${isos[$idx]:-}" ] && [ -f "$VMDIR/${isos[$idx]}" ] && ISO="$VMDIR/${isos[$idx]}"
+iso_val="${isos[$idx]:-}"
+if [ -n "$iso_val" ]; then
+    case "$iso_val" in
+        /*) [ -f "$iso_val" ] && ISO="$iso_val" ;;          # any ISO on the system
+        *)  [ -f "$VMDIR/$iso_val" ] && ISO="$VMDIR/$iso_val" ;;
+    esac
+fi
 echo "Booting: $NAME"
 
 # ---- UEFI firmware ----
@@ -386,21 +392,31 @@ choose_os() {
             echo "  1) Debian (netinst)"
             echo "  2) Ubuntu (LTS desktop)"
             echo "  3) Fedora (Workstation)"
-            echo "  4) Other - I'll paste a URL"
+            echo "  4) Other - URL or a local ISO file on this system"
             printf 'Choice: '; read -r d
             local url=""
             case "$d" in
                 1) url=$(resolve_iso_url debian arm64 amd64) ;;
                 2) url=$(resolve_iso_url ubuntu arm64 amd64) ;;
                 3) url=$(resolve_iso_url fedora aarch64 x86_64) ;;
-                4) printf 'ISO URL: '; read -r url ;;
+                4) printf 'ISO URL or path: '; read -r url ;;
             esac
-            [ -n "$url" ] || die "Could not resolve an ISO URL."
-            msg "Downloading $url"
-            curl -L --fail --retry 5 --retry-all-errors \
-                 -o "$MOUNTPOINT/$(basename "$url")" "$url" \
-                 || die "Download failed - try again or download it manually."
-            CHOSEN_ISO="$(basename "$url")"
+            [ -n "$url" ] || die "Nothing given."
+            if [ -f "$url" ]; then
+                # local ISO - saved by path in vms.conf so it can be reused later
+                case "$url" in
+                    /*) ;;
+                    *) url="$PWD/$url" ;;
+                esac
+                CHOSEN_ISO="$url"
+                msg "Using local ISO $CHOSEN_ISO"
+            else
+                msg "Downloading $url"
+                curl -L --fail --retry 5 --retry-all-errors \
+                     -o "$MOUNTPOINT/$(basename "$url")" "$url" \
+                     || die "Download failed - try again or download it manually."
+                CHOSEN_ISO="$(basename "$url")"
+            fi
             ;;
         *) msg "Skipped ISO selection." ;;
     esac

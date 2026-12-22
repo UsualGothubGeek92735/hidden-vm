@@ -15,7 +15,7 @@ whatever you install).
 ## Features
 
 - Encrypted container named `*.mp4` (LUKS on Linux, encrypted disk image on macOS)
-- OS picker: Windows 11, or Linux (Debian / Ubuntu / Fedora / custom URL) with the ISO downloaded for you
+- OS picker: Windows 11, or Linux (Debian / Ubuntu / Fedora / custom URL) with the ISO downloaded for you - or boot any local ISO file on your system and keep it saved for later
 - Multi-OS vaults: sideload one or many OSes, each with its own disk, chosen from a boot menu
 - Driver installer for Windows guests (`install-drivers.ps1`): all virtio drivers in one go
 - VM disk, configs and ISOs all live *inside* the container
