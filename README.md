@@ -136,6 +136,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.7.0** (2026-12-21): optional encryption (or keep the .mp4 unlocked), rpp random passphrase, Win11Debloat bundle for Windows guests
 - **v0.6.1** (2026-12-21): README: tidy Updates section formatting
 - **v0.6.0** (2026-12-21): README: add Updates section; release.sh logs every release there automatically
 
