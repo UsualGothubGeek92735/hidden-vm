@@ -16,6 +16,42 @@ msg()  { printf '\033[1;36m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31m[x]\033[0m %s\n' "$*" >&2; exit 1; }
 
+# Keyboard-navigable selector: a/d (or arrow keys) to move, Enter to pick.
+# Sets TUI_VALUE (and TUI_SELECTED index).
+tui_select() {
+    local prompt="$1"; shift
+    local opts=("$@") n=${#opts[@]} idx=0 key key2 i
+    printf '%s\n' "$prompt"
+    while true; do
+        for i in "${!opts[@]}"; do
+            if [ "$i" -eq "$idx" ]; then
+                printf '  \033[1;36m> %s\033[0m\n' "${opts[$i]}"
+            else
+                printf '    %s\n' "${opts[$i]}"
+            fi
+        done
+        printf '  \033[2m(a/d or arrows to move, Enter to select)\033[0m '
+        IFS= read -rsn1 key || key=""
+        printf '\r\033[K'
+        printf '\033[%dA' "$n"
+        case "$key" in
+            a|A) idx=$(( (idx - 1 + n) % n )) ;;
+            d|D) idx=$(( (idx + 1) % n )) ;;
+            $'\x1b')
+                IFS= read -rsn2 -t 0.05 key2 || key2=""
+                case "$key2" in
+                    '[D'|'[A') idx=$(( (idx - 1 + n) % n )) ;;
+                    '[C'|'[B') idx=$(( (idx + 1) % n )) ;;
+                esac ;;
+        esac
+        if [ -z "$key" ]; then
+            TUI_SELECTED="$idx"
+            TUI_VALUE="${opts[$idx]}"
+            return 0
+        fi
+    done
+}
+
 detect_os() {
     case "$(uname -s)" in
         Linux)
@@ -422,13 +458,10 @@ resolve_iso_url() {  # distro arm-name x86-name
 choose_os() {
     CHOSEN_ISO=""
     echo
-    msg "Which OS do you want to install into the vault?"
-    echo "  1) Windows 11"
-    echo "  2) Linux"
-    echo "  3) Skip (I'll add the ISO myself)"
-    printf 'Choice [3]: '; read -r c
-    case "$c" in
-        1)
+    tui_select "Which OS do you want to install into the vault?" \
+        "Windows 11" "Linux" "Skip (I'll add the ISO myself)"
+    case "$TUI_VALUE" in
+        Windows*)
             echo
             echo "Microsoft's download links are session-bound, so the Windows ISO"
             echo "cannot be fetched automatically. Download it in a browser from:"
@@ -447,18 +480,15 @@ choose_os() {
             fi ;;
         2)
             echo
-            msg "Which Linux distro?"
-            echo "  1) Debian (netinst)"
-            echo "  2) Ubuntu (LTS desktop)"
-            echo "  3) Fedora (Workstation)"
-            echo "  4) Other - URL or a local ISO file on this system"
-            printf 'Choice: '; read -r d
+            tui_select "Which Linux distro?" \
+                "Debian (netinst)" "Ubuntu (LTS desktop)" "Fedora (Workstation)" \
+                "Other - URL or a local ISO file on this system"
             local url=""
-            case "$d" in
-                1) url=$(resolve_iso_url debian arm64 amd64) ;;
-                2) url=$(resolve_iso_url ubuntu arm64 amd64) ;;
-                3) url=$(resolve_iso_url fedora aarch64 x86_64) ;;
-                4) printf 'ISO URL or path: '; read -r url ;;
+            case "$TUI_VALUE" in
+                Debian*) url=$(resolve_iso_url debian arm64 amd64) ;;
+                Ubuntu*) url=$(resolve_iso_url ubuntu arm64 amd64) ;;
+                Fedora*) url=$(resolve_iso_url fedora aarch64 x86_64) ;;
+                Other*) printf 'ISO URL or path: '; read -r url ;;
             esac
             [ -n "$url" ] || die "Nothing given."
             if [ -f "$url" ]; then
@@ -509,8 +539,8 @@ cmd_install() {
     printf 'Size (e.g. 40G) [%s]: ' "$SIZE"; read -r ans; SIZE="${ans:-$SIZE}"
     printf 'Mount point [%s]: ' "$MOUNTPOINT"; read -r ans; MOUNTPOINT="${ans:-$MOUNTPOINT}"
 
-    printf 'Encrypt the container? [Y/n]: '; read -r a
-    case "$a" in n|N) ENCRYPT=no ;; *) ENCRYPT=yes ;; esac
+    tui_select "Encrypt the container?" "Yes" "No"
+    case "$TUI_VALUE" in No) ENCRYPT=no ;; *) ENCRYPT=yes ;; esac
     if [ "$ENCRYPT" = yes ]; then
         PASSPHRASE="$(read_passphrase)"
     else
@@ -609,26 +639,18 @@ cmd_status() {
 menu() {
     while true; do
         load_conf
-        cat <<EOF
-
-  hidden-vm $VERSION - a computer inside a .mp4
-
-  1) Install
-  2) Update
-  3) Delete
-  4) Unsupported mode (currently: $UNSUPPORTED)
-  5) Status
-  6) Quit
-EOF
-        printf 'Choice: '; read -r c
-        case "$c" in
-            1) cmd_install ;;
-            2) cmd_update ;;
-            3) cmd_delete ;;
-            4) cmd_unsupported ;;
-            5) cmd_status ;;
-            6|q) exit 0 ;;
-            *) warn "Invalid choice" ;;
+        echo
+        printf '  \033[1mhidden-vm %s\033[0m - a computer inside a .mp4\n\n' "$VERSION"
+        tui_select "  What do you want to do?" \
+            "Install" "Update" "Delete" \
+            "Unsupported mode (currently: $UNSUPPORTED)" "Status" "Quit"
+        case "$TUI_VALUE" in
+            Install) cmd_install ;;
+            Update) cmd_update ;;
+            Delete) cmd_delete ;;
+            Unsupported*) cmd_unsupported ;;
+            Status) cmd_status ;;
+            Quit) exit 0 ;;
         esac
     done
 }

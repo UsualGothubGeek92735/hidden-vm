@@ -21,7 +21,7 @@ whatever you install).
 - Driver installer for Windows guests (`install-drivers.ps1`): all virtio drivers in one go
 - Win11Debloat bundled for Windows guests (`debloat-windows.cmd`): strip the bloatware
 - VM disk, configs and ISOs all live *inside* the container
-- `install` / `update` / `delete` / `unsupported mode` menu
+- `install` / `update` / `delete` / `unsupported mode` menu - navigate with `a`/`d` (or arrow keys) and Enter
 - Unsupported mode: bypass Windows 11 hardware checks (TPM, Secure Boot, RAM, CPU)
   so it can run on devices Microsoft says can't run Windows 11
 - Works on Linux (native), macOS (Apple Silicon & Intel), Windows via WSL2
