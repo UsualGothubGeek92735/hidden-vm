@@ -35,7 +35,7 @@ esac
 
 load_conf() {
     CONTAINER="$DEFAULT_CONTAINER"; MOUNTPOINT="$HOME/vault"
-    SIZE="$DEFAULT_SIZE"; UNSUPPORTED="off"
+    SIZE="$DEFAULT_SIZE"; UNSUPPORTED="off"; ENCRYPT="yes"
     if [ -f "$CONF" ]; then
         # shellcheck disable=SC1090
         . "$CONF"
@@ -49,6 +49,7 @@ save_conf() {
         echo "MOUNTPOINT=\"$MOUNTPOINT\""
         echo "SIZE=\"$SIZE\""
         echo "UNSUPPORTED=\"$UNSUPPORTED\""
+        echo "ENCRYPT=\"$ENCRYPT\""
     } > "$CONF"
 }
 
@@ -76,9 +77,21 @@ For x86 guests: sudo apt install qemu-system-x86 ovmf"
 }
 
 # ------------------------------------------------------- container handling
+random_passphrase() {
+    # 20 random alphanumerics, no SIGPIPE issues under pipefail
+    od -An -N20 -tx1 /dev/urandom | tr -d ' \n' | cut -c1-20
+}
+
 read_passphrase() {
     local p1 p2
-    printf 'Choose a passphrase for the container: ' >&2; read -rs p1; echo >&2
+    printf 'Choose a passphrase (or type rpp for a random one): ' >&2; read -rs p1; echo >&2
+    if [ "$p1" = rpp ]; then
+        p1=$(random_passphrase)
+        printf '\n\033[1;33mYour random passphrase is:\033[0m\n\n    \033[1m%s\033[0m\n\n' "$p1" >&2
+        printf 'Write it down NOW - there is no recovery. Press Enter to use it: ' >&2
+        read -r _
+        printf '%s' "$p1"; return
+    fi
     printf 'Repeat it: ' >&2; read -rs p2; echo >&2
     [ "$p1" = "$p2" ] || die "Passphrases did not match."
     [ -n "$p1" ] || die "Empty passphrase is not allowed."
@@ -89,6 +102,11 @@ container_create() {
     [ -e "$CONTAINER" ] && die "$CONTAINER already exists - refusing to overwrite."
     msg "Creating sparse container $CONTAINER ($SIZE)"
     truncate -s "$SIZE" "$CONTAINER"
+    if [ "$ENCRYPT" != yes ]; then
+        msg "Unencrypted mode: writing a plain ext4 filesystem into the .mp4"
+        mkfs.ext4 -q -F "$CONTAINER"
+        return
+    fi
     if on_linux; then
         printf '%s' "$PASSPHRASE" | cryptsetup luksFormat --batch-mode --key-file - "$CONTAINER"
     elif [ "$OS" = macos ]; then
@@ -101,21 +119,34 @@ container_create() {
 container_open() {
     mkdir -p "$MOUNTPOINT"
     if on_linux; then
-        printf '%s' "$PASSPHRASE" | cryptsetup open --key-file - "$CONTAINER" vault
-        if ! blkid /dev/mapper/vault | grep -q ext4; then
-            mkfs.ext4 -q /dev/mapper/vault
+        if [ "$ENCRYPT" = yes ]; then
+            printf '%s' "$PASSPHRASE" | cryptsetup open --key-file - "$CONTAINER" vault
+            TARGET=/dev/mapper/vault
+        else
+            TARGET="$CONTAINER"
         fi
-        sudo mount /dev/mapper/vault "$MOUNTPOINT"
+        if ! blkid "$TARGET" | grep -q ext4; then
+            mkfs.ext4 -q "$TARGET"
+        fi
+        if [ "$ENCRYPT" = yes ]; then
+            sudo mount "$TARGET" "$MOUNTPOINT"
+        else
+            sudo mount -o loop "$TARGET" "$MOUNTPOINT"
+        fi
         sudo chown "$USER:$USER" "$MOUNTPOINT" 2>/dev/null || true
     elif [ "$OS" = macos ]; then
-        printf '%s' "$PASSPHRASE" | hdiutil attach -stdinpass -mountpoint "$MOUNTPOINT" "$CONTAINER" >/dev/null
+        if [ "$ENCRYPT" = yes ]; then
+            printf '%s' "$PASSPHRASE" | hdiutil attach -stdinpass -mountpoint "$MOUNTPOINT" "$CONTAINER" >/dev/null
+        else
+            hdiutil attach -mountpoint "$MOUNTPOINT" "$CONTAINER" >/dev/null
+        fi
     fi
 }
 
 container_close() {
     if on_linux; then
         mountpoint -q "$MOUNTPOINT" && sudo umount "$MOUNTPOINT"
-        [ -e /dev/mapper/vault ] && sudo cryptsetup close vault
+        [ "$ENCRYPT" = yes ] && [ -e /dev/mapper/vault ] && sudo cryptsetup close vault
     elif [ "$OS" = macos ]; then
         hdiutil detach "$MOUNTPOINT" >/dev/null 2>&1 || true
     fi
@@ -278,6 +309,9 @@ add_os_entry() {
     choose_os
     printf '%s|%s|%s\n' "$name" "$disk" "${CHOSEN_ISO:-}" >> "$MOUNTPOINT/vms.conf"
     msg "Added '$name' (disk: $disk, iso: ${CHOSEN_ISO:-none})"
+    case "${CHOSEN_ISO:-}" in
+        *[Ww]in*) download_debloat ;;
+    esac
 }
 
 # ------------------------------------------------ Windows driver installer
@@ -326,6 +360,31 @@ download_extras() {
         curl -L --fail --retry 5 --retry-all-errors -o "$iso" "$VIRTIO_URL" \
             || warn "Driver download failed - you can fetch it later from $VIRTIO_URL"
     fi
+}
+
+download_debloat() {
+    local zip="$MOUNTPOINT/Win11Debloat.zip"
+    if [ ! -d "$MOUNTPOINT/Win11Debloat" ]; then
+        msg "Downloading Win11Debloat (removes Windows bloatware)"
+        if curl -L --fail --retry 5 --retry-all-errors -o "$zip" \
+                "https://github.com/Raphire/Win11Debloat/archive/refs/heads/master.zip"; then
+            if command -v unzip >/dev/null; then
+                unzip -q -o "$zip" -d "$MOUNTPOINT" || warn "unzip failed"
+                [ -d "$MOUNTPOINT/Win11Debloat-master" ] && mv "$MOUNTPOINT/Win11Debloat-master" "$MOUNTPOINT/Win11Debloat"
+                rm -f "$zip"
+            else
+                warn "unzip not installed - left $zip in the vault, extract it yourself."
+            fi
+        else
+            warn "Win11Debloat download failed - get it later from https://github.com/Raphire/Win11Debloat"
+        fi
+    fi
+    cat > "$MOUNTPOINT/debloat-windows.cmd" <<'CMD'
+@echo off
+rem Run inside the Windows guest as Administrator to remove bloatware.
+powershell -ExecutionPolicy Bypass -File "%~dp0Win11Debloat\Win11Debloat.ps1"
+pause
+CMD
 }
 
 # ------------------------------------------------------------ OS selection
@@ -450,7 +509,14 @@ cmd_install() {
     printf 'Size (e.g. 40G) [%s]: ' "$SIZE"; read -r ans; SIZE="${ans:-$SIZE}"
     printf 'Mount point [%s]: ' "$MOUNTPOINT"; read -r ans; MOUNTPOINT="${ans:-$MOUNTPOINT}"
 
-    PASSPHRASE="$(read_passphrase)"
+    printf 'Encrypt the container? [Y/n]: '; read -r a
+    case "$a" in n|N) ENCRYPT=no ;; *) ENCRYPT=yes ;; esac
+    if [ "$ENCRYPT" = yes ]; then
+        PASSPHRASE="$(read_passphrase)"
+    else
+        warn "Unencrypted mode: the .mp4 will only be disguised by its name."
+        PASSPHRASE=""
+    fi
     container_create
     save_conf
     container_open
@@ -496,7 +562,6 @@ cmd_delete() {
     printf 'Type DELETE to continue: '; read -r ans
     [ "$ans" = DELETE ] || die "Aborted."
     if [ -e /dev/mapper/vault ] || mountpoint -q "$MOUNTPOINT" 2>/dev/null; then
-        ask_passphrase_for_open   # not needed to close, kept for symmetry
         container_close
     fi
     printf 'Also destroy the container file itself? [y/N]: '; read -r ans
@@ -533,6 +598,7 @@ cmd_status() {
     echo "platform   : $OS ($HOST_ARCH -> $GUEST_ARCH guest)"
     echo "container  : $CONTAINER"
     echo "mountpoint : $MOUNTPOINT"
+    echo "encrypted  : $ENCRYPT"
     echo "unsupported: $UNSUPPORTED"
     if on_linux; then
         [ -e /dev/mapper/vault ] && echo "vault      : OPEN" || echo "vault      : closed"

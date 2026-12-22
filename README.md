@@ -14,10 +14,12 @@ whatever you install).
 
 ## Features
 
-- Encrypted container named `*.mp4` (LUKS on Linux, encrypted disk image on macOS)
+- Encrypted container named `*.mp4` (LUKS on Linux, encrypted disk image on macOS) - or **unencrypted** if you choose, still named `*.mp4`
+- Passphrase handling: type your own, or type `rpp` and the PC generates a random passphrase for you (shown once)
 - OS picker: Windows 11, or Linux (Debian / Ubuntu / Fedora / custom URL) with the ISO downloaded for you - or boot any local ISO file on your system and keep it saved for later
 - Multi-OS vaults: sideload one or many OSes, each with its own disk, chosen from a boot menu
 - Driver installer for Windows guests (`install-drivers.ps1`): all virtio drivers in one go
+- Win11Debloat bundled for Windows guests (`debloat-windows.cmd`): strip the bloatware
 - VM disk, configs and ISOs all live *inside* the container
 - `install` / `update` / `delete` / `unsupported mode` menu
 - Unsupported mode: bypass Windows 11 hardware checks (TPM, Secure Boot, RAM, CPU)
@@ -106,6 +108,10 @@ D:\install-drivers.ps1    # or wherever the vault ISO appears
 It pnputil-installs every `w11\ARM64` (or `amd64`) virtio driver: display,
 network, balloon, serial and friends. Keyboard, mouse and USB are inbox
 drivers in Windows, nothing to install there.
+
+For de-bloating, `debloat-windows.cmd` and a `Win11Debloat` folder are placed
+in the vault whenever you add a Windows ISO. Run the `.cmd` as Administrator
+inside Windows (there is no autorun - it's one double-click after install).
 
 ## Unsupported mode
 
