@@ -131,7 +131,6 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 ## Updates
 
 - **v0.6.0** (2026-12-21): README: add Updates section; release.sh logs every release there automatically
-All changes are listed here and shipped as GitHub releases.
 
 - **v0.5.0** (2026-12-21): custom ISO entries - boot any local ISO and keep it in `vms.conf` for later
 - **v0.4.0** (2026-12-21): multi-OS vaults with boot menu, per-OS disks, Windows driver installer
