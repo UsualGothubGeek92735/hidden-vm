@@ -21,6 +21,17 @@ fi
 
 # bump the version string in the installer
 sed -i "s/^VERSION=\"[^\"]*\"/VERSION=\"$NEW_VERSION\"/" install.sh
+
+# log this release in the README "Updates" section (newest first)
+SUMMARY="$(git log --pretty='%s' "$RANGE" | head -n1)"
+if grep -q '^## Updates$' README.md; then
+    awk -v line="- **v$NEW_VERSION** ($(date +%F)): $SUMMARY" '
+        /^## Updates$/ { print; print ""; print line; skipblank = 1; next }
+        skipblank && /^$/ { skipblank = 0; next }
+        { skipblank = 0; print }
+    ' README.md > README.md.tmp && mv README.md.tmp README.md
+fi
+
 git add -A
 git commit -m "release v$NEW_VERSION" || true
 git tag "v$NEW_VERSION"
