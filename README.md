@@ -136,6 +136,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.8.2** (2026-12-22): autoboot: replace inotify path unit with a reliable polling watcher (mount events never reach path units)
 - **v0.8.1** (2026-12-22): add tests/smoke.sh: syntax, TUI navigation, boot menu and container checks
 - **v0.8.0** (2026-12-21): keyboard-navigable menus (a/d or arrow keys, Enter to select)
 - **v0.7.0** (2026-12-21): optional encryption (or keep the .mp4 unlocked), rpp random passphrase, Win11Debloat bundle for Windows guests
