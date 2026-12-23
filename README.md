@@ -37,6 +37,22 @@ whatever you install).
 Disk space: the container is sparse; a Windows VM needs ~35 GB real space
 for a 40 GB container.
 
+## Architecture support
+
+The launcher adapts to the host architecture. QEMU can emulate almost
+anything, but "supported" is not the same as "usable":
+
+| Host arch | Guest | Notes |
+|-----------|-------|-------|
+| aarch64 / arm64 | arm64 | Native (KVM). Windows 11 Arm64, Linux distros |
+| x86_64 / amd64 | x86_64 | Native (KVM). Windows 11, Linux distros |
+| armv7l / armhf | 32-bit ARM | Best effort, Linux guests only |
+| i686 / i386 | 32-bit x86 | Best effort, Linux guests only |
+| riscv64, ppc64le, s390x, loongarch64 | matching | Best effort: Linux guests, limited graphics |
+
+Windows guests only exist for x86_64 and ARM64 hosts. Cross-architecture
+guests run under QEMU's software emulation (TCG) and are very slow.
+
 ## Quick start (Linux)
 
 ```bash

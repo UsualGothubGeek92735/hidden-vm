@@ -211,10 +211,22 @@ HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
     aarch64|arm64) GUEST_ARCH="aarch64" ;;
     x86_64|amd64)  GUEST_ARCH="x86_64" ;;
-    *) GUEST_ARCH="$HOST_ARCH" ;;
+    armv7l|armhf)   GUEST_ARCH="arm" ;;
+    i686|i386)      GUEST_ARCH="i386" ;;
+    riscv64)        GUEST_ARCH="riscv64" ;;
+    ppc64le|ppc64)  GUEST_ARCH="ppc64le" ;;
+    s390x)          GUEST_ARCH="s390x" ;;
+    loongarch64)    GUEST_ARCH="loongarch64" ;;
+    *)              GUEST_ARCH="$HOST_ARCH" ;;
 esac
 QEMU="qemu-system-$GUEST_ARCH"
+# 32-bit x86 guests can run on the x86_64 binary if the i386 one is absent
+if ! command -v "$QEMU" >/dev/null && [ "$GUEST_ARCH" = i386 ] && command -v qemu-system-x86_64 >/dev/null; then
+    QEMU=qemu-system-x86_64
+fi
 command -v "$QEMU" >/dev/null || { echo "Missing $QEMU - install QEMU first."; exit 1; }
+HAS_PCI=1
+[ "$GUEST_ARCH" = s390x ] && HAS_PCI=0
 
 # ---- OS list (name|disk|iso per line) ----
 names=(); disks=(); isos=()
@@ -257,32 +269,49 @@ if [ -n "$iso_val" ]; then
 fi
 echo "Booting: $NAME"
 
-# ---- UEFI firmware ----
+# ---- UEFI firmware (only aarch64 and x86_64 use it; others boot qemu's built-ins) ----
 FW=""
-if [ "$GUEST_ARCH" = aarch64 ]; then
+if [ "$GUEST_ARCH" = aarch64 ] || [ "$GUEST_ARCH" = arm ]; then
     for f in /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
              /opt/homebrew/share/qemu/edk2-aarch64-code.fd /usr/local/share/qemu/edk2-aarch64-code.fd; do
         [ -f "$f" ] && FW="$f" && break
     done
-else
+elif [ "$GUEST_ARCH" = x86_64 ] || [ "$GUEST_ARCH" = i386 ]; then
     for f in /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd \
              /usr/share/edk2/x64/OVMF_CODE.fd /opt/homebrew/share/qemu/edk2-x86_64-code.fd \
              /usr/local/share/qemu/edk2-x86_64-code.fd; do
         [ -f "$f" ] && FW="$f" && break
     done
 fi
-[ -n "$FW" ] || { echo "UEFI firmware not found."; exit 1; }
+if [ "$GUEST_ARCH" = aarch64 ] && [ -z "$FW" ]; then
+    echo "UEFI firmware not found (install qemu-efi-aarch64)."; exit 1
+fi
 
-VARS="$VMDIR/uefi_vars.fd"
-[ -f "$VARS" ] || dd if=/dev/zero of="$VARS" bs=1M count=64 status=none
+VARS_OPTS=()
+if [ -n "$FW" ]; then
+    VARS="$VMDIR/uefi_vars.fd"
+    [ -f "$VARS" ] || dd if=/dev/zero of="$VARS" bs=1M count=64 status=none
+    VARS_OPTS=(-drive "if=pflash,format=raw,readonly=on,file=$FW" \
+               -drive "if=pflash,format=raw,file=$VARS")
+fi
 
 MACHINE=(); ACCEL=(); DISPLAY_OPT=()
+case "$GUEST_ARCH" in
+    aarch64) MACHINE=(-M virt,highmem=off) ;;
+    arm)     MACHINE=(-M virt) ;;
+    riscv64) MACHINE=(-M virt) ;;
+    ppc64le) MACHINE=(-M pseries) ;;
+    s390x)   MACHINE=(-M s390-ccw-virtio) ;;
+esac
 if [ "$(uname -s)" = Darwin ]; then
     ACCEL=(-accel hvf -cpu host); DISPLAY_OPT=(-display cocoa)
 else
-    [ "$GUEST_ARCH" = aarch64 ] && MACHINE=(-M virt,highmem=off)
     if [ -r /dev/kvm ]; then ACCEL=(-accel kvm -cpu host); else ACCEL=(-cpu max); fi
-    DISPLAY_OPT=(-display "${QEMU_DISPLAY:-gtk}")
+    if [ "$HAS_PCI" = 1 ]; then
+        DISPLAY_OPT=(-display "${QEMU_DISPLAY:-gtk}")
+    else
+        DISPLAY_OPT=(-display none)
+    fi
 fi
 
 [ -f "$DISK" ] || qemu-img create -f qcow2 "$DISK" 30G
@@ -300,15 +329,17 @@ add_iso() {
 [ -n "$ISO" ] && add_iso "$ISO"
 [ -f "$VMDIR/virtio-win.iso" ] && add_iso "$VMDIR/virtio-win.iso"
 
+DEV_OPTS=(-nic "user,model=virtio-net-pci")
+if [ "$HAS_PCI" = 1 ]; then
+    DEV_OPTS+=(-device qemu-xhci -device usb-kbd -device usb-tablet -device virtio-gpu-pci)
+fi
+
 rm -f "$VMDIR/mon.sock"
 exec "$QEMU" "${MACHINE[@]}" "${ACCEL[@]}" -smp "$CPUS" -m "$RAM" \
-    -drive "if=pflash,format=raw,readonly=on,file=$FW" \
-    -drive "if=pflash,format=raw,file=$VARS" \
+    "${VARS_OPTS[@]}" \
     -drive "file=$DISK,if=virtio" \
     "${ISO_OPTS[@]}" \
-    -nic "user,model=virtio-net-pci" \
-    -device qemu-xhci -device usb-kbd -device usb-tablet \
-    -device virtio-gpu-pci \
+    "${DEV_OPTS[@]}" \
     -monitor "unix:$VMDIR/mon.sock,server,nowait" \
     -serial "file:$VMDIR/serial.log" \
     "${FS_OPT[@]:-}" \
@@ -437,7 +468,7 @@ resolve_iso_url() {  # distro arm-name x86-name
     case "$GUEST_ARCH" in
         aarch64) suffix="$2" ;;
         x86_64)  suffix="$3" ;;
-        *) die "ISO picker does not know arch $GUEST_ARCH" ;;
+        *) die "No ISO list for $GUEST_ARCH - use option 4 and paste a URL or a local ISO path." ;;
     esac
     case "$d" in
         debian)
