@@ -319,6 +319,9 @@ fi
 FS_OPT=()
 [ "${FULLSCREEN:-0}" = 1 ] && FS_OPT=(-full-screen)
 
+AIO_OPT=""
+[ "$(uname -s)" = Linux ] && AIO_OPT=",aio=io_uring"
+
 ISO_OPTS=()
 n=0
 add_iso() {
@@ -337,7 +340,7 @@ fi
 rm -f "$VMDIR/mon.sock"
 exec "$QEMU" "${MACHINE[@]}" "${ACCEL[@]}" -smp "$CPUS" -m "$RAM" \
     "${VARS_OPTS[@]}" \
-    -drive "file=$DISK,if=virtio" \
+    -drive "file=$DISK,if=virtio,cache=writeback,discard=unmap$AIO_OPT" \
     "${ISO_OPTS[@]}" \
     "${DEV_OPTS[@]}" \
     -monitor "unix:$VMDIR/mon.sock,server,nowait" \
