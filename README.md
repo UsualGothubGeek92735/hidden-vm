@@ -174,6 +174,18 @@ For de-bloating, `debloat-windows.cmd` and a `Win11Debloat` folder are placed
 in the vault whenever you add a Windows ISO. Run the `.cmd` as Administrator
 inside Windows (there is no autorun - it's one double-click after install).
 
+## One-shot Windows tuning (automatic)
+
+When the tools CD is attached, `optimize-windows.ps1` runs **by itself at
+first login** and tunes the fresh Windows:
+
+- installs every virtio driver (display, network, balloon, ...)
+- sets the best available display resolution
+- disables SysMain / Search indexing, animations and transparency
+- enables fast startup and the high-performance power plan
+
+Re-run it any time from the CD: `D:\optimize-windows.cmd`
+
 ## Unsupported mode
 
 Windows 11 refuses to install on many devices (no TPM 2.0, no Secure Boot,

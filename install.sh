@@ -500,6 +500,10 @@ make_windows_tools_iso() {
     [ "$GUEST_ARCH" = x86_64 ] && arch=amd64
     work=$(mktemp -d)
     sed "s/__ARCH__/$arch/g" "$tpl" > "$work/autounattend.xml"
+    # guest-side helpers that should be reachable from inside Windows
+    for f in optimize-windows.ps1 optimize-windows.cmd install-drivers.ps1; do
+        [ -f "$SCRIPT_DIR/extras/$f" ] && cp "$SCRIPT_DIR/extras/$f" "$work/"
+    done
     genisoimage -quiet -o "$out" -J -R -V WINTOOLS "$work"
     rm -rf "$work"
     msg "Wrote $out (Windows Setup will apply the bypass automatically)"
