@@ -87,6 +87,25 @@ sudo umount ~/vault && sudo cryptsetup close vault
 
 On macOS the container is mounted with `hdiutil attach ~/holiday.mp4`.
 
+## Instant boot (snapshot resume)
+
+Instead of booting Windows every time, you can freeze the running VM into a
+snapshot and resume from it in seconds:
+
+```bash
+# while the VM is running and idle at the desktop:
+~/vault/vmctl.sh save          # snapshot named "quickboot"
+~/vault/vmctl.sh list         # show snapshots
+~/vault/vmctl.sh del          # delete it (then the next launch cold boots)
+
+~/vault/launch-vm.sh          # resumes automatically if "quickboot" exists
+RESUME=0 ~/vault/launch-vm.sh # force a normal cold boot once
+```
+
+Resume skips firmware, bootloader and Windows startup entirely. Caveats:
+the clock jumps to the current time after resume, and you should save the
+snapshot from an idle desktop, not while something is installing.
+
 ## Renaming the container
 
 The `.mp4` name is part of the disguise. Change it any time with:

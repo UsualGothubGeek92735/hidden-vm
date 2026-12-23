@@ -319,6 +319,16 @@ fi
 FS_OPT=()
 [ "${FULLSCREEN:-0}" = 1 ] && FS_OPT=(-full-screen)
 
+# Instant boot: resume from a snapshot if one exists (see vmctl.sh).
+# Create it once with:  ./vmctl.sh save     (while the VM is running and idle)
+# Disable resume for one launch with:  RESUME=0 ./launch-vm.sh
+LOADVM=()
+SNAP="${SNAP_NAME:-quickboot}"
+if [ "${RESUME:-1}" = 1 ] && qemu-img snapshot -l "$DISK" 2>/dev/null | grep -qw "$SNAP"; then
+    LOADVM=(-loadvm "$SNAP")
+    echo "Resuming from snapshot '$SNAP' (set RESUME=0 to cold boot)"
+fi
+
 AIO_OPT=""
 [ "$(uname -s)" = Linux ] && AIO_OPT=",aio=io_uring"
 
@@ -346,9 +356,50 @@ exec "$QEMU" "${MACHINE[@]}" "${ACCEL[@]}" -smp "$CPUS" -m "$RAM" \
     -monitor "unix:$VMDIR/mon.sock,server,nowait" \
     -serial "file:$VMDIR/serial.log" \
     ${FS_OPT[@]+"${FS_OPT[@]}"} \
+    ${LOADVM[@]+"${LOADVM[@]}"} \
     "${DISPLAY_OPT[@]}"
 LAUNCH
     chmod +x "$f"
+    # companion: talk to the running VM's monitor (snapshot control)
+    cat > "$MOUNTPOINT/vmctl.sh" <<'VMCTL'
+#!/usr/bin/env bash
+# Control the running hidden VM through its monitor socket.
+#   ./vmctl.sh list          show snapshots
+#   ./vmctl.sh save [name]   freeze the running VM into a snapshot (default: quickboot)
+#   ./vmctl.sh del  [name]   delete a snapshot
+# After "save", every launch resumes in seconds instead of booting Windows.
+set -euo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
+SOCK="${MON_SOCK:-$HERE/windows/mon.sock}"
+[ -S "$SOCK" ] || SOCK="$HERE/mon.sock"
+[ -S "$SOCK" ] || { echo "VM is not running (no monitor socket at $SOCK)."; exit 1; }
+cmd="${1:-list}"; name="${2:-quickboot}"
+case "$cmd" in
+    save) hmp="savevm $name" ;;
+    del)  hmp="delvm $name" ;;
+    list) hmp="info snapshots" ;;
+    *) echo "usage: $0 save|del|list [name]"; exit 1 ;;
+esac
+exec python3 - "$SOCK" "$hmp" <<'PY'
+import socket, sys, time
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.connect(sys.argv[1])
+s.settimeout(2)
+try: s.recv(65536)
+except OSError: pass
+s.sendall((sys.argv[2] + "\n").encode())
+time.sleep(3)
+out = b""
+try:
+    while True:
+        chunk = s.recv(65536)
+        if not chunk: break
+        out += chunk
+except OSError: pass
+print(out.decode(errors="replace"))
+PY
+VMCTL
+    chmod +x "$MOUNTPOINT/vmctl.sh"
     # keep the old name working (e.g. for autoboot watchers)
     if [ -f "$MOUNTPOINT/launch-windows.sh" ]; then
         cat > "$MOUNTPOINT/launch-windows.sh" <<'WRAP'
