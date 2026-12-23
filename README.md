@@ -67,6 +67,14 @@ sudo umount ~/vault && sudo cryptsetup close vault
 
 On macOS the container is mounted with `hdiutil attach ~/holiday.mp4`.
 
+## Fullscreen
+
+- While the VM window is open: press **Ctrl+Alt+F** (QEMU's shortcut, works any time)
+- Or start it fullscreen: `FULLSCREEN=1 ./launch-vm.sh`
+
+For a nicer fullscreen experience raise the resolution inside the guest
+(Windows: right-click the desktop → Display settings).
+
 ## Auto-boot on mount (Linux)
 
 If you'd rather not run the launcher by hand, install the systemd watcher:

@@ -287,6 +287,9 @@ fi
 
 [ -f "$DISK" ] || qemu-img create -f qcow2 "$DISK" 30G
 
+FS_OPT=()
+[ "${FULLSCREEN:-0}" = 1 ] && FS_OPT=(-full-screen)
+
 ISO_OPTS=()
 n=0
 add_iso() {
@@ -308,6 +311,7 @@ exec "$QEMU" "${MACHINE[@]}" "${ACCEL[@]}" -smp "$CPUS" -m "$RAM" \
     -device virtio-gpu-pci \
     -monitor "unix:$VMDIR/mon.sock,server,nowait" \
     -serial "file:$VMDIR/serial.log" \
+    "${FS_OPT[@]:-}" \
     "${DISPLAY_OPT[@]}"
 LAUNCH
     chmod +x "$f"
