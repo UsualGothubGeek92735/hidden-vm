@@ -174,6 +174,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.11.1** (2026-12-22): launcher: io_uring I/O backend and discard passthrough on Linux
 - **v0.11.0** (2026-12-22): add custom_win helper: rename the .mp4 container (installed by the installer)
 - **v0.10.0** (2026-12-22): architecture support: map all host arches (arm, i386, riscv64, ppc64le, s390x, loongarch64), per-arch machines, UEFI only where it exists, PCI-aware devices
 - **v0.9.1** (2026-12-22): fullscreen support: -full-screen via FULLSCREEN=1 (Ctrl+Alt+F toggles live)
