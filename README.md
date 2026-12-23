@@ -197,6 +197,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.13.0** (2026-12-22): instant boot: snapshot resume support in the launcher plus vmctl.sh helper
 - **v0.12.1** (2026-12-22): display: zoom-to-fit so fullscreen scales instead of 1:1 with black bars
 - **v0.12.0** (2026-12-22): add autounattend bypass medium, pack.sh per-platform archives, upload assets on release
 - **v0.11.1** (2026-12-22): launcher: io_uring I/O backend and discard passthrough on Linux
