@@ -144,6 +144,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.9.1** (2026-12-22): fullscreen support: -full-screen via FULLSCREEN=1 (Ctrl+Alt+F toggles live)
 - **v0.9.0** (2026-12-22): add install-rustyfiles.ps1: install Rusty Files and replace Explorer as folder handler
 - **v0.8.2** (2026-12-22): autoboot: replace inotify path unit with a reliable polling watcher (mount events never reach path units)
 - **v0.8.1** (2026-12-22): add tests/smoke.sh: syntax, TUI navigation, boot menu and container checks
