@@ -308,7 +308,7 @@ if [ "$(uname -s)" = Darwin ]; then
 else
     if [ -r /dev/kvm ]; then ACCEL=(-accel kvm -cpu host); else ACCEL=(-cpu max); fi
     if [ "$HAS_PCI" = 1 ]; then
-        DISPLAY_OPT=(-display "${QEMU_DISPLAY:-gtk}")
+        DISPLAY_OPT=(-display "${QEMU_DISPLAY:-gtk},zoom-to-fit=on")
     else
         DISPLAY_OPT=(-display none)
     fi
@@ -345,7 +345,7 @@ exec "$QEMU" "${MACHINE[@]}" "${ACCEL[@]}" -smp "$CPUS" -m "$RAM" \
     "${ISO_OPTS[@]}" \
     -monitor "unix:$VMDIR/mon.sock,server,nowait" \
     -serial "file:$VMDIR/serial.log" \
-    "${FS_OPT[@]:-}" \
+    ${FS_OPT[@]+"${FS_OPT[@]}"} \
     "${DISPLAY_OPT[@]}"
 LAUNCH
     chmod +x "$f"
