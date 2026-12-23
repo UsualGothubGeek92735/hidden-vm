@@ -3,7 +3,7 @@
 # https://github.com/UsualGothubGeek92735/hidden-vm
 set -euo pipefail
 
-VERSION="0.8.2"
+VERSION="0.9.0"
 STATE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/hidden-vm"
 CONF="$STATE_DIR/settings.conf"
 DEFAULT_CONTAINER="$HOME/holiday.mp4"
