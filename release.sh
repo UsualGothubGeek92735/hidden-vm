@@ -33,6 +33,12 @@ if grep -q '^## Updates$' README.md; then
 fi
 
 git add -A
+
+# build the per-platform archives so they match this version
+if [ -x ./pack.sh ]; then
+    ./pack.sh >/dev/null
+fi
+
 git commit -m "release v$NEW_VERSION" || true
 git tag "v$NEW_VERSION"
 git push origin main
@@ -74,4 +80,9 @@ EOF
 
 gh release create "v$NEW_VERSION" --title "v$NEW_VERSION" --notes-file "$NOTES_FILE"
 rm -f "$NOTES_FILE"
+
+# upload the per-platform archives if they were built with ./pack.sh
+if [ -d dist ] && [ -n "$(ls -A dist 2>/dev/null)" ]; then
+    gh release upload "v$NEW_VERSION" dist/* --clobber
+fi
 echo "Released v$NEW_VERSION"

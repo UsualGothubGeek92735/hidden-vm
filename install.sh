@@ -341,8 +341,8 @@ rm -f "$VMDIR/mon.sock"
 exec "$QEMU" "${MACHINE[@]}" "${ACCEL[@]}" -smp "$CPUS" -m "$RAM" \
     "${VARS_OPTS[@]}" \
     -drive "file=$DISK,if=virtio,cache=writeback,discard=unmap$AIO_OPT" \
-    "${ISO_OPTS[@]}" \
     "${DEV_OPTS[@]}" \
+    "${ISO_OPTS[@]}" \
     -monitor "unix:$VMDIR/mon.sock,server,nowait" \
     -serial "file:$VMDIR/serial.log" \
     "${FS_OPT[@]:-}" \
@@ -436,6 +436,24 @@ download_extras() {
     fi
 }
 
+# Build a tiny extra CD with autounattend.xml so Windows Setup applies the
+# hardware-check bypass by itself (no Shift+F10/regedit needed).
+make_windows_tools_iso() {
+    local tpl="$SCRIPT_DIR/extras/autounattend.xml" out="$MOUNTPOINT/windows-tools.iso" arch work
+    [ -f "$tpl" ] || { warn "autounattend template missing"; return 0; }
+    if ! command -v genisoimage >/dev/null; then
+        warn "genisoimage not installed - skipping the unattended bypass medium"
+        return 0
+    fi
+    arch=arm64
+    [ "$GUEST_ARCH" = x86_64 ] && arch=amd64
+    work=$(mktemp -d)
+    sed "s/__ARCH__/$arch/g" "$tpl" > "$work/autounattend.xml"
+    genisoimage -quiet -o "$out" -J -R -V WINTOOLS "$work"
+    rm -rf "$work"
+    msg "Wrote $out (Windows Setup will apply the bypass automatically)"
+}
+
 download_debloat() {
     local zip="$MOUNTPOINT/Win11Debloat.zip"
     if [ ! -d "$MOUNTPOINT/Win11Debloat" ]; then
@@ -515,7 +533,13 @@ choose_os() {
                 esac
             else
                 warn "No Windows ISO found in ~/Downloads. Save it there, then re-run update."
-            fi ;;
+            fi
+            printf 'Automate the Windows 11 hardware-check bypass? [Y/n]: '; read -r a
+            case "$a" in
+                n|N) ;;
+                *) make_windows_tools_iso ;;
+            esac
+            ;;
         2)
             echo
             tui_select "Which Linux distro?" \

@@ -6,3 +6,5 @@
 *.sparseimage
 *.log
 mon.sock
+dist/
+build/

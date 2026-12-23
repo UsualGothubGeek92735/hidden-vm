@@ -55,6 +55,10 @@ guests run under QEMU's software emulation (TCG) and are very slow.
 
 ## Quick start (Linux)
 
+Download the archive for your platform from the
+[latest release](https://github.com/UsualGothubGeek92735/hidden-vm/releases/latest)
+(`hidden-vm-*-linux.tar.gz`, `-macos.tar.gz` or `-windows.zip`), or clone the repo:
+
 ```bash
 git clone https://github.com/UsualGothubGeek92735/hidden-vm.git
 cd hidden-vm
