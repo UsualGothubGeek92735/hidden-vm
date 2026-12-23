@@ -83,6 +83,20 @@ sudo umount ~/vault && sudo cryptsetup close vault
 
 On macOS the container is mounted with `hdiutil attach ~/holiday.mp4`.
 
+## Renaming the container
+
+The `.mp4` name is part of the disguise. Change it any time with:
+
+```bash
+sudo custom_win              # asks for the new name
+sudo custom_win vacation.mp4 # or directly
+```
+
+It renames the file, keeps the `.mp4` extension if you don't give one, and
+updates the saved settings so all other commands use the new name. Refuses
+to run while the vault is mounted. (Installed to `/usr/local/bin` by the
+installer; the source is `extras/custom_win`.)
+
 ## Fullscreen
 
 - While the VM window is open: press **Ctrl+Alt+F** (QEMU's shortcut, works any time)

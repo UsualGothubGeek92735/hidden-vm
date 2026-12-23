@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Rename the hidden-vm container (the ".mp4" file) to any name you like.
+#
+# Usage:  sudo custom_win            interactive
+#         sudo custom_win my_name    direct
+#
+# Works whether or not you invoke it with sudo: when run through sudo it
+# edits the settings of the user who called it.
+set -euo pipefail
+
+TARGET_USER="${SUDO_USER:-$USER}"
+USER_HOME="$(getent passwd "$TARGET_USER" | cut -d: -f6)"
+CONF="${XDG_CONFIG_HOME:-$USER_HOME/.config}/hidden-vm/settings.conf"
+
+[ -f "$CONF" ] || { echo "No hidden-vm settings found at $CONF (run the installer first)." >&2; exit 1; }
+# shellcheck disable=SC1090
+. "$CONF"
+
+[ -e "$CONTAINER" ] || { echo "Container $CONTAINER does not exist." >&2; exit 1; }
+VAULT_DIR="${MOUNTPOINT:-$USER_HOME/vault}"
+if mountpoint -q "$VAULT_DIR" 2>/dev/null; then
+    echo "The vault is mounted - close it first:" >&2
+    echo "  sudo umount $VAULT_DIR && sudo cryptsetup close vault" >&2
+    exit 1
+fi
+
+NEWNAME="${1:-}"
+if [ -z "$NEWNAME" ]; then
+    printf 'Current container: %s\n' "$CONTAINER"
+    printf 'New name (empty = cancel): ' >&2
+    read -r NEWNAME
+fi
+[ -n "$NEWNAME" ] || { echo "Cancelled."; exit 0; }
+
+# don't lose the ".mp4" disguise unless the user gave an extension
+case "$NEWNAME" in
+    *.*) ;;
+    *) NEWNAME="$NEWNAME.mp4" ;;
+esac
+NEWPATH="$(dirname "$CONTAINER")/$NEWNAME"
+[ -e "$NEWPATH" ] && { echo "$NEWPATH already exists." >&2; exit 1; }
+
+mv "$CONTAINER" "$NEWPATH"
+sed -i "s|^CONTAINER=.*|CONTAINER=\"$NEWPATH\"|" "$CONF"
+[ "$(id -u)" -eq 0 ] && chown "$TARGET_USER:$TARGET_USER" "$CONF"
+
+echo "Renamed to: $NEWPATH"
+echo "(settings updated - unlock commands now use the new name)"

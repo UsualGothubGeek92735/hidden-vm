@@ -587,6 +587,11 @@ cmd_install() {
     container_open
     PASSPHRASE=""
     download_extras
+    # install the custom_win helper (renames the .mp4 container)
+    if [ -f "$SCRIPT_DIR/extras/custom_win" ] && command -v sudo >/dev/null; then
+        sudo install -m 755 "$SCRIPT_DIR/extras/custom_win" /usr/local/bin/custom_win \
+            || warn "Could not install the custom_win helper."
+    fi
     vms_conf_init
     local more=y
     while [ "$more" = y ] || [ "$more" = Y ]; do
