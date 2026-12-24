@@ -285,6 +285,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.15.2** (2026-12-24): open-file autoboot handler + windowed VM default
 - **v0.15.1** (2026-12-24): fullscreen + snapshot polish: hide QEMU menu bar, snapshot-safe volatile UEFI vars by default, 2560M/3 vCPU defaults, EDID preferred display mode
 - **v0.15.0** (2026-12-23): auto fullscreen (labwc rule) + host-sized display, first-boot helper CD only, Windows resolution retry and no fast startup
 - **v0.14.0** (2026-12-23): one-shot Windows tuning: optimize-windows.ps1 auto-runs at first login (drivers, resolution, speed tweaks)
