@@ -204,8 +204,8 @@ write_launcher() {
 set -eo pipefail
 VMDIR="$(cd "$(dirname "$0")" && pwd)"
 CONF="$VMDIR/vms.conf"
-RAM="${RAM:-2G}"
-CPUS="${CPUS:-2}"
+RAM="${RAM:-2560M}"
+CPUS="${CPUS:-3}"
 
 HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
@@ -287,12 +287,18 @@ if [ "$GUEST_ARCH" = aarch64 ] && [ -z "$FW" ]; then
     echo "UEFI firmware not found (install qemu-efi-aarch64)."; exit 1
 fi
 
+# UEFI variables: volatile by default so savevm snapshots work (a writable
+# pflash varstore cannot be snapshotted / resumed cleanly). The firmware
+# still finds Windows on the disk by itself. NOVARS=0 keeps NVRAM persistent
+# in uefi_vars.fd between boots instead.
 VARS_OPTS=()
 if [ -n "$FW" ]; then
-    VARS="$VMDIR/uefi_vars.fd"
-    [ -f "$VARS" ] || dd if=/dev/zero of="$VARS" bs=1M count=64 status=none
-    VARS_OPTS=(-drive "if=pflash,format=raw,readonly=on,file=$FW" \
-               -drive "if=pflash,format=raw,file=$VARS")
+    VARS_OPTS=(-drive "if=pflash,format=raw,readonly=on,file=$FW")
+    if [ "${NOVARS:-1}" = 0 ]; then
+        VARS="$VMDIR/uefi_vars.fd"
+        [ -f "$VARS" ] || dd if=/dev/zero of="$VARS" bs=1M count=64 status=none
+        VARS_OPTS+=(-drive "if=pflash,format=raw,file=$VARS")
+    fi
 fi
 
 MACHINE=(); ACCEL=(); DISPLAY_OPT=()
@@ -308,7 +314,9 @@ if [ "$(uname -s)" = Darwin ]; then
 else
     if [ -r /dev/kvm ]; then ACCEL=(-accel kvm -cpu host); else ACCEL=(-cpu max); fi
     if [ "$HAS_PCI" = 1 ]; then
-        DISPLAY_OPT=(-display "${QEMU_DISPLAY:-gtk},zoom-to-fit=on")
+        # show-menubar=off: in fullscreen the QEMU menu bar would otherwise
+        # eat the top 30px and make the guest render at 1600x869.
+        DISPLAY_OPT=(-display "${QEMU_DISPLAY:-gtk},zoom-to-fit=on,show-menubar=off")
     else
         DISPLAY_OPT=(-display none)
     fi

@@ -45,13 +45,15 @@ if (-not $DisplayOnly) {
     }
 }
 
-Step "Set the best available display resolution"
+Step "Set the display to the host screen resolution (EDID preferred mode)"
 $displayOk = $false
 try {
     if (-not ('HVDisplay' -as [type])) {
         Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using Microsoft.Win32;
 public class HVDisplay {
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
     public struct DEVMODE {
@@ -82,23 +84,88 @@ public class HVDisplay {
         return dm.dmPelsWidth + "x" + dm.dmPelsHeight;
     }
 
+    // QEMU's EDID advertises a long list of modes up to 5120x2160. The
+    // first detailed timing (bytes 54..71 of the monitor EDID in the
+    // registry) is the preferred mode: exactly the host screen resolution
+    // the launcher passed as xres/yres.
+    public static int[] PreferredFromEdid(List<int[]> modes) {
+        try {
+            using (RegistryKey root = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\DISPLAY")) {
+                if (root == null) return null;
+                string[] ids = root.GetSubKeyNames();
+                foreach (string id in ids) {
+                    using (RegistryKey dev = root.OpenSubKey(id)) {
+                        if (dev == null) continue;
+                        string[] insts = dev.GetSubKeyNames();
+                        foreach (string inst in insts) {
+                            using (RegistryKey ik = dev.OpenSubKey(inst)) {
+                                if (ik == null) continue;
+                                using (RegistryKey pk = ik.OpenSubKey("Device Parameters")) {
+                                    if (pk == null) continue;
+                                    byte[] e = pk.GetValue("EDID") as byte[];
+                                    if (e == null || e.Length < 72) continue;
+                                    if (e[0] != 0x00 || e[1] != 0xFF || e[7] != 0x00) continue;
+                                    if ((e[54] | e[55]) == 0) continue;   // not a timing descriptor
+                                    int w = e[56] | ((e[58] & 0xF0) << 4);
+                                    int h = e[59] | ((e[61] & 0xF0) << 4);
+                                    for (int i = 0; i < modes.Count; i++) {
+                                        if (modes[i][0] == w && modes[i][1] == h) return modes[i];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Exception) { }
+        return null;
+    }
+
     public static string ApplyBest() {
         DEVMODE dm = NewMode();
-        int bestW = 0, bestH = 0, count = 0;
+        List<int[]> modes = new List<int[]>();
+        int count = 0;
         for (int i = 0; EnumDisplaySettings(null, i, ref dm); i++) {
             count++;
-            if (dm.dmBitsPerPel == 32 && (long)dm.dmPelsWidth * dm.dmPelsHeight > (long)bestW * bestH) {
-                bestW = dm.dmPelsWidth; bestH = dm.dmPelsHeight;
+            if (dm.dmBitsPerPel != 32) continue;
+            bool seen = false;
+            for (int j = 0; j < modes.Count; j++) {
+                if (modes[j][0] == dm.dmPelsWidth && modes[j][1] == dm.dmPelsHeight) { seen = true; break; }
+            }
+            if (!seen) {
+                int[] m = new int[2];
+                m[0] = dm.dmPelsWidth; m[1] = dm.dmPelsHeight;
+                modes.Add(m);
             }
         }
-        if (bestW == 0) return "FAIL: no 32-bit display modes found (" + count + " enumerated)";
+        if (modes.Count == 0) return "FAIL: no 32-bit display modes found (" + count + " enumerated)";
+        int bestW = 0, bestH = 0;
+        string source = "EDID preferred";
+        int[] preferred = PreferredFromEdid(modes);
+        if (preferred != null) {
+            bestW = preferred[0]; bestH = preferred[1];
+        } else {
+            source = "16:9 fallback";
+            for (int i = 0; i < modes.Count; i++) {
+                int w = modes[i][0], h = modes[i][1];
+                if ((long)w * 9 != (long)h * 16) continue;
+                if (w > 1920) continue;
+                if ((long)w * h > (long)bestW * bestH) { bestW = w; bestH = h; }
+            }
+        }
+        if (bestW == 0) {
+            source = "largest fallback";
+            for (int i = 0; i < modes.Count; i++) {
+                if ((long)modes[i][0] * modes[i][1] > (long)bestW * bestH) { bestW = modes[i][0]; bestH = modes[i][1]; }
+            }
+        }
         dm = NewMode();
         for (int i = 0; EnumDisplaySettings(null, i, ref dm); i++) {
             if (dm.dmPelsWidth == bestW && dm.dmPelsHeight == bestH && dm.dmBitsPerPel == 32) break;
         }
         dm.dmFields = 0x80000 | 0x100000;   // DM_PELSWIDTH | DM_PELSHEIGHT
         int r = ChangeDisplaySettings(ref dm, 1);   // CDS_UPDATEREGISTRY: survives reboots
-        if (r == 0 || r == 1) return "OK " + bestW + "x" + bestH + " (" + count + " modes, code " + r + ")";
+        if (r == 0 || r == 1) return "OK " + bestW + "x" + bestH + " (" + source + ", " + count + " modes, code " + r + ")";
         return "FAIL: ChangeDisplaySettings(" + bestW + "x" + bestH + ") returned " + r + " (" + count + " modes)";
     }
 }

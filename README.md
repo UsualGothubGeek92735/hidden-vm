@@ -110,7 +110,12 @@ Resume skips firmware, bootloader and Windows startup entirely. Caveats:
 the clock jumps to the current time after resume, and you should save the
 snapshot from an idle desktop, not while something is installing, and during
 a normal boot (`TOOLS=1`/`INSTALL=1` attach an extra CD which is left out
-normally, so a snapshot taken with it would not match on the next launch).
+normally, so a snapshot taken with it would not match on the next launch;
+`vmctl.sh save` therefore refuses while the helper CD is attached).
+
+UEFI variables are volatile by default so the snapshot can save and restore
+cleanly (the firmware finds Windows on the disk itself). Use `NOVARS=0` if
+you specifically want NVRAM changes kept in `uefi_vars.fd` across cold boots.
 
 ## Renaming the container
 
@@ -134,8 +139,11 @@ On **labwc** (Raspberry Pi OS / Lubuntu Wayland, etc.) QEMU's own
 `-full-screen` flag is ignored by the compositor. The launcher therefore
 adds a `windowRule` for QEMU to `~/.config/labwc/rc.xml` (idempotent; the
 first change is backed up as `rc.xml.bak`) and reloads labwc - so the VM
-fills the screen without any manual setup. See `Ctrl+Alt+F` to toggle while
-running works too.
+fills the screen without any manual setup. QEMU's GTK menu bar is hidden
+(`show-menubar=off`) so the guest gets the whole screen, not a 30px strip
+less. `Ctrl+Alt+F` toggles fullscreen while running too.
+
+The launcher defaults to 2560M RAM and 3 vCPUs (`RAM=3G CPUS=2` overrides).
 
 To avoid black bars the launcher passes the host screen's current
 resolution to the GPU (`xrandr` or `wlr-randr`, with `XRES=1600 YRES=900`

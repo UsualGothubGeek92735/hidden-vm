@@ -57,6 +57,9 @@ echo "$out" | grep -q "id=tools" && bad "tools CD attached on normal boot" || ok
 echo "$out" | grep -q 'virtio-blk-pci,drive=hd0,bootindex=0' && ok "OS disk bootindex 0" || bad "OS disk bootindex: $out"
 echo "$out" | grep -q 'virtio-gpu-pci,xres=1600,yres=900' && ok "GPU matches host resolution 1600x900" || bad "GPU resolution args missing: $out"
 echo "$out" | grep -q -- '-full-screen' && ok "fullscreen enabled by default" || bad "fullscreen not default: $out"
+echo "$out" | grep -q 'show-menubar=off' && ok "QEMU menu bar hidden in fullscreen" || bad "menubar not disabled: $out"
+echo "$out" | grep -q -- '-m 2560M' && echo "$out" | grep -q -- '-smp 3' && ok "defaults 2560M RAM / 3 vCPUs" || bad "memory/cpu defaults: $out"
+echo "$out" | grep -q 'uefi_vars.fd' && bad "writable pflash varstore attached by default" || ok "volatile UEFI vars by default (snapshot-safe)"
 if grep -q 'windowRule title="QEMU" matchOnce="true"' "$TMP/cfg/labwc/rc.xml" && grep -q 'name="ToggleFullscreen"' "$TMP/cfg/labwc/rc.xml" \
    && grep -q '<name>keepme</name>' "$TMP/cfg/labwc/rc.xml"; then
     ok "labwc fullscreen rule added, existing config kept"
@@ -81,6 +84,9 @@ echo "$out" | grep -q "usb-storage,drive=tools,bootindex=9" && echo "$out" | gre
 
 out=$(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 INSTALL=1 "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
 echo "$out" | grep -q "usb-storage,drive=tools,bootindex=9" && ok "INSTALL=1 attaches helper CD" || bad "INSTALL=1: $out"
+
+out=$(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 NOVARS=0 "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+echo "$out" | grep -q 'uefi_vars.fd' && ok "NOVARS=0 opts into persistent UEFI vars" || bad "NOVARS=0: $out"
 
 out=$("${L[@]}" nope </dev/null 2>&1 || true)
 echo "$out" | grep -q "Unknown OS" && ok "unknown entry rejected" || bad "unknown entry not rejected"
