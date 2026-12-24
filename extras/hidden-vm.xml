@@ -1,13 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
-  <!-- hidden-vm containers are LUKS-encrypted ext4 volumes named *.mp4.
-       Content sniffing recognises the LUKS header so double-clicking the
-       file opens the hidden-vm handler instead of a video player. -->
+  <!-- hidden-vm containers are LUKS-encrypted (or plain ext4) volumes named
+       *.mp4. Content sniffing recognises the LUKS header or the ext4
+       superblock magic so double-clicking the file opens the hidden-vm
+       handler instead of a video player. The low-weight *.mp4 glob only
+       helps file-name based lookups; real videos stay video/mp4. -->
   <mime-type type="application/x-hidden-vm">
     <comment>hidden-vm encrypted vault</comment>
     <icon name="drive-harddisk"/>
     <magic priority="80">
       <match type="string" value="LUKS\xba\xbe" offset="0"/>
+      <match type="string" value="\x53\xef" offset="1080"/>
     </magic>
     <glob pattern="*.mp4" weight="10"/>
   </mime-type>

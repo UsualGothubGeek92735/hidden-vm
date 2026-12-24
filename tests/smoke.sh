@@ -244,11 +244,17 @@ eval "$(sed -n '/^install_open_handler()/,/^}/p' "$REPO/install.sh")"
 if XDG_CONFIG_HOME="$H2/.config" HOME="$H2" install_open_handler >/dev/null 2>&1 \
    && [ -x "$H2/.local/bin/hidden-vm-open" ] \
    && [ -f "$H2/.local/share/mime/packages/hidden-vm.xml" ] \
-   && grep -q 'MimeType=application/x-hidden-vm' "$H2/.local/share/applications/hidden-vm-open.desktop" \
+   && grep -qx 'MimeType=application/x-hidden-vm;' "$H2/.local/share/applications/hidden-vm-open.desktop" \
    && grep -q 'application/x-hidden-vm=hidden-vm-open.desktop' "$H2/.config/mimeapps.list"; then
     ok "desktop MIME handler installed and registered"
 else
     bad "desktop integration install: $(ls -R "$H2" 2>/dev/null | head -20)"
+fi
+# real videos must keep their own handler (the vault handler only claims x-hidden-vm)
+if ! grep -Eq 'video/mp4|application/x-raw-disk-image' "$H2/.local/share/applications/hidden-vm-open.desktop"; then
+    ok "vault handler does not hijack real MP4 videos"
+else
+    bad "vault handler claims video/mp4: $(cat "$H2/.local/share/applications/hidden-vm-open.desktop")"
 fi
 
 echo

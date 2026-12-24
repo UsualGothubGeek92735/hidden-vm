@@ -816,7 +816,7 @@ Icon=computer
 Terminal=false
 NoDisplay=true
 Categories=System;Emulator;
-MimeType=application/x-hidden-vm;video/mp4;application/x-raw-disk-image;
+MimeType=application/x-hidden-vm;
 EOF
     chmod 644 "$desktop"
     if command -v update-desktop-database >/dev/null 2>&1; then
