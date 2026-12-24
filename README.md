@@ -301,6 +301,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.15.4** (2026-12-24): auto-install missing dependencies during install/update
 - **v0.15.3** (2026-12-24): keep real videos in VLC; recognise plain-ext4 vaults
 - **v0.15.2** (2026-12-24): open-file autoboot handler + windowed VM default
 - **v0.15.1** (2026-12-24): fullscreen + snapshot polish: hide QEMU menu bar, snapshot-safe volatile UEFI vars by default, 2560M/3 vCPU defaults, EDID preferred display mode
