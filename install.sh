@@ -314,8 +314,9 @@ if [ "$(uname -s)" = Darwin ]; then
 else
     if [ -r /dev/kvm ]; then ACCEL=(-accel kvm -cpu host); else ACCEL=(-cpu max); fi
     if [ "$HAS_PCI" = 1 ]; then
-        # show-menubar=off: in fullscreen the QEMU menu bar would otherwise
-        # eat the top 30px and make the guest render at 1600x869.
+        # Windowed by default; show-menubar=off keeps the guest as large as
+        # possible (in fullscreen the menu bar would eat 30px of the screen).
+        # Ctrl+Alt+F still toggles QEMU fullscreen.
         DISPLAY_OPT=(-display "${QEMU_DISPLAY:-gtk},zoom-to-fit=on,show-menubar=off")
     else
         DISPLAY_OPT=(-display none)
@@ -324,48 +325,70 @@ fi
 
 [ -f "$DISK" ] || qemu-img create -f qcow2 "$DISK" 30G
 
-# Fullscreen on by default; FULLSCREEN=0 keeps the plain window.
-FULLSCREEN="${FULLSCREEN:-1}"
+# Windowed by default so the VM can be minimized and used alongside other
+# apps. FULLSCREEN=1 starts it fullscreen instead (and installs the labwc
+# fullscreen rule on desktops that need it).
+FULLSCREEN="${FULLSCREEN:-0}"
 FS_OPT=()
 [ "$FULLSCREEN" = 1 ] && FS_OPT=(-full-screen)
 
 # Under labwc (Wayland on Raspberry Pi OS, Lubuntu, ...) QEMU's -full-screen
-# is ignored, so install a window rule that fullscreens QEMU on sight.
-# Idempotent: only edits the file the first time, then reloads labwc.
-ensure_labwc_fullscreen() {
+# is ignored, so a window rule is needed to fullscreen QEMU on sight. In
+# windowed mode (the default) remove that rule again if an earlier version
+# installed it, otherwise labwc would force the "windowed" VM fullscreen.
+# Idempotent: only edits the file when something actually changes, then
+# reloads labwc.
+ensure_labwc() {
     [ "${HIDDEN_VM_LABWC:-1}" = 1 ] || return 0
-    [ "$FULLSCREEN" = 1 ] || return 0
     if ! pgrep -x labwc >/dev/null 2>&1 && [ "${HIDDEN_VM_LABWC_FORCE:-0}" != 1 ]; then return 0; fi
     local rc="${XDG_CONFIG_HOME:-$HOME/.config}/labwc/rc.xml"
+    local mode=add
+    [ "$FULLSCREEN" = 1 ] || mode=remove
     mkdir -p "$(dirname "$rc")"
-    if python3 - "$rc" <<'PY'
+    if python3 - "$rc" "$mode" <<'PY'
 import os, shutil, sys, xml.etree.ElementTree as ET
-path = sys.argv[1]
+path, mode = sys.argv[1], sys.argv[2]
+if mode == "remove" and not os.path.exists(path):
+    sys.exit(3)
 if os.path.exists(path):
     try:
         root = ET.parse(path).getroot()
     except Exception:
+        if mode == "remove":
+            sys.exit(3)
         shutil.copy2(path, path + ".bak")
         root = ET.Element("labwc_config")
 else:
     root = ET.Element("labwc_config")
 if root.tag != "labwc_config":
     sys.exit(0)
+def is_qemu_fullscreen(r):
+    return r.get("title") == "QEMU" and any(a.get("name") == "ToggleFullscreen" for a in r.findall("action"))
 def fullscreens_qemu(root):
     rules = root.find("windowRules")
     if rules is None:
         return False
-    for r in rules.findall("windowRule"):
-        if r.get("title") == "QEMU" and any(a.get("name") == "ToggleFullscreen" for a in r.findall("action")):
-            return True
-    return False
-if fullscreens_qemu(root):
-    sys.exit(3)
+    return any(is_qemu_fullscreen(r) for r in rules.findall("windowRule"))
+changed = False
 rules = root.find("windowRules")
-if rules is None:
-    rules = ET.SubElement(root, "windowRules")
-r = ET.SubElement(rules, "windowRule", {"title": "QEMU", "matchOnce": "true"})
-ET.SubElement(r, "action", {"name": "ToggleFullscreen"})
+if mode == "remove":
+    if rules is None:
+        sys.exit(3)
+    for r in list(rules.findall("windowRule")):
+        if is_qemu_fullscreen(r):
+            rules.remove(r)
+            changed = True
+    if len(list(rules)) == 0:
+        root.remove(rules)
+    if not changed:
+        sys.exit(3)
+else:
+    if fullscreens_qemu(root):
+        sys.exit(3)
+    if rules is None:
+        rules = ET.SubElement(root, "windowRules")
+    r = ET.SubElement(rules, "windowRule", {"title": "QEMU", "matchOnce": "true"})
+    ET.SubElement(r, "action", {"name": "ToggleFullscreen"})
 try:
     ET.indent(root, space="  ")
 except AttributeError:
@@ -475,7 +498,7 @@ else
     DISK_OPTS=(-drive "file=$DISK,if=virtio,cache=writeback,discard=unmap$AIO_OPT")
 fi
 
-ensure_labwc_fullscreen
+ensure_labwc
 rm -f "$VMDIR/mon.sock"
 exec "$QEMU" "${MACHINE[@]}" "${ACCEL[@]}" -smp "$CPUS" -m "$RAM" \
     "${VARS_OPTS[@]}" \
@@ -767,6 +790,44 @@ choose_os() {
     esac
 }
 
+install_open_handler() {
+    # Linux desktop integration: recognise the container by its LUKS header
+    # (application/x-hidden-vm) and hand double-clicks to hidden-vm-open,
+    # which unlocks/mounts the vault and starts the VM in a window.
+    [ "$(uname -s)" = Linux ] || return 0
+    local src="$SCRIPT_DIR/extras/hidden-vm-open" mime="$SCRIPT_DIR/extras/hidden-vm.xml"
+    [ -f "$src" ] || return 0
+    mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/mime/packages"
+    install -m 755 "$src" "$HOME/.local/bin/hidden-vm-open"
+    if [ -f "$mime" ]; then
+        install -m 644 "$mime" "$HOME/.local/share/mime/packages/hidden-vm.xml"
+        if command -v update-mime-database >/dev/null 2>&1; then
+            update-mime-database "$HOME/.local/share/mime" >/dev/null 2>&1 || true
+        fi
+    fi
+    local desktop="$HOME/.local/share/applications/hidden-vm-open.desktop"
+    cat > "$desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=hidden-vm
+Comment=Unlock and start the hidden VM inside an .mp4 container
+Exec="$HOME/.local/bin/hidden-vm-open" %f
+Icon=computer
+Terminal=false
+NoDisplay=true
+Categories=System;Emulator;
+MimeType=application/x-hidden-vm;video/mp4;application/x-raw-disk-image;
+EOF
+    chmod 644 "$desktop"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+    fi
+    if command -v xdg-mime >/dev/null 2>&1; then
+        xdg-mime default hidden-vm-open.desktop application/x-hidden-vm >/dev/null 2>&1 || true
+    fi
+    msg "Installed open-file handler (double-click ${CONTAINER:-$DEFAULT_CONTAINER} to start the VM)"
+}
+
 print_next_steps() {
     cat <<EOF
 
@@ -777,11 +838,14 @@ Boot menu : $MOUNTPOINT/launch-vm.sh   (or launch-vm.sh <os-name>)
 OS list   : $MOUNTPOINT/vms.conf       (name|disk|iso per line)
 
 Next steps:
-  1. Boot the menu:   $MOUNTPOINT/launch-vm.sh
+  1. Open the vault:  double-click $CONTAINER in your file manager
+     (it asks for the vault passphrase, mounts everything and starts the VM
+     in a window), or run $MOUNTPOINT/launch-vm.sh
   2. In Windows guests, run install-drivers.ps1 (as Administrator) to load
      every virtio driver (display, network, balloon, serial, ...).
      Keyboard/mouse/USB are built into Windows already.
-  3. Lock again:      sudo umount $MOUNTPOINT && sudo cryptsetup close vault
+  3. Lock again (optional until reboot):
+     sudo umount $MOUNTPOINT && sudo cryptsetup close vault
 
 EOF
 }
@@ -822,6 +886,7 @@ cmd_install() {
     write_launcher
     write_bypass_helper
     write_driver_script
+    install_open_handler
     save_conf
     print_next_steps
 }
@@ -835,6 +900,7 @@ cmd_update() {
     else
         warn "Not a git checkout - skipping pull"
     fi
+    install_open_handler
     if vault_mounted; then
         vms_conf_init
         write_launcher
@@ -842,8 +908,20 @@ cmd_update() {
         write_driver_script
     else
         warn "Vault not mounted - only the local scripts were updated."
-        warn "Open it (cryptsetup open + mount) and run update again to refresh the launcher."
+        warn "Open it (double-click the .mp4, or cryptsetup open + mount) and the launcher refreshes automatically."
     fi
+}
+
+# Refresh the generated launcher inside an already-mounted vault from this
+# checkout, without pulling from git. Used by hidden-vm-open after it mounts.
+cmd_refresh() {
+    load_conf
+    vault_mounted || die "Vault not mounted at $MOUNTPOINT."
+    vms_conf_init
+    write_launcher
+    write_bypass_helper
+    write_driver_script
+    msg "Refreshed launcher in $MOUNTPOINT"
 }
 
 cmd_delete() {
@@ -922,7 +1000,8 @@ case "${1:-menu}" in
     delete)      cmd_delete ;;
     unsupported) shift; cmd_unsupported "$@" ;;
     status)      cmd_status ;;
+    refresh)     cmd_refresh ;;
     menu)        menu ;;
     -v|--version) echo "hidden-vm $VERSION" ;;
-    *) die "Unknown command: $1 (use: install|update|delete|unsupported|status|menu)" ;;
+    *) die "Unknown command: $1 (use: install|update|delete|refresh|unsupported|status|menu)" ;;
 esac

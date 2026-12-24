@@ -56,15 +56,14 @@ echo "$out" | grep -q "Win11_test.iso" && ok "windows ISO attached" || bad "wind
 echo "$out" | grep -q "id=tools" && bad "tools CD attached on normal boot" || ok "tools CD left out on normal boot"
 echo "$out" | grep -q 'virtio-blk-pci,drive=hd0,bootindex=0' && ok "OS disk bootindex 0" || bad "OS disk bootindex: $out"
 echo "$out" | grep -q 'virtio-gpu-pci,xres=1600,yres=900' && ok "GPU matches host resolution 1600x900" || bad "GPU resolution args missing: $out"
-echo "$out" | grep -q -- '-full-screen' && ok "fullscreen enabled by default" || bad "fullscreen not default: $out"
-echo "$out" | grep -q 'show-menubar=off' && ok "QEMU menu bar hidden in fullscreen" || bad "menubar not disabled: $out"
+echo "$out" | grep -q -- '-full-screen' && bad "windowed default still fullscreen: $out" || ok "windowed by default (no -full-screen)"
+echo "$out" | grep -q 'show-menubar=off' && ok "QEMU menu bar hidden" || bad "menubar not disabled: $out"
 echo "$out" | grep -q -- '-m 2560M' && echo "$out" | grep -q -- '-smp 3' && ok "defaults 2560M RAM / 3 vCPUs" || bad "memory/cpu defaults: $out"
 echo "$out" | grep -q 'uefi_vars.fd' && bad "writable pflash varstore attached by default" || ok "volatile UEFI vars by default (snapshot-safe)"
-if grep -q 'windowRule title="QEMU" matchOnce="true"' "$TMP/cfg/labwc/rc.xml" && grep -q 'name="ToggleFullscreen"' "$TMP/cfg/labwc/rc.xml" \
-   && grep -q '<name>keepme</name>' "$TMP/cfg/labwc/rc.xml"; then
-    ok "labwc fullscreen rule added, existing config kept"
+if ! grep -q 'ToggleFullscreen' "$TMP/cfg/labwc/rc.xml" && grep -q '<name>keepme</name>' "$TMP/cfg/labwc/rc.xml"; then
+    ok "windowed mode adds no labwc fullscreen rule, existing config kept"
 else
-    bad "labwc rc.xml merge: $(cat "$TMP/cfg/labwc/rc.xml")"
+    bad "labwc rc.xml windowed merge: $(cat "$TMP/cfg/labwc/rc.xml")"
 fi
 sum1=$(cksum "$TMP/cfg/labwc/rc.xml")
 
@@ -72,7 +71,27 @@ out=$("${L[@]}" linux </dev/null 2>&1)
 echo "$out" | grep -q "Booting: linux" && ok "explicit entry = linux" || bad "explicit entry: $out"
 echo "$out" | grep -q "debian_test.iso" && ok "linux ISO attached" || bad "linux ISO not attached"
 sum2=$(cksum "$TMP/cfg/labwc/rc.xml")
-[ "$sum1" = "$sum2" ] && [ "$(grep -c '<windowRule ' "$TMP/cfg/labwc/rc.xml")" = 1 ] && ok "labwc rule is idempotent" || bad "labwc rc.xml changed on second run"
+[ "$sum1" = "$sum2" ] && ok "windowed rc.xml untouched on second run" || bad "labwc rc.xml changed on second windowed run"
+
+out=$(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 FULLSCREEN=1 "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+echo "$out" | grep -q -- '-full-screen' && ok "FULLSCREEN=1 opts into fullscreen" || bad "FULLSCREEN=1: $out"
+if grep -q 'windowRule title="QEMU" matchOnce="true"' "$TMP/cfg/labwc/rc.xml" && grep -q 'name="ToggleFullscreen"' "$TMP/cfg/labwc/rc.xml" \
+   && grep -q '<name>keepme</name>' "$TMP/cfg/labwc/rc.xml"; then
+    ok "FULLSCREEN=1 adds labwc rule, existing config kept"
+else
+    bad "labwc rc.xml fullscreen merge: $(cat "$TMP/cfg/labwc/rc.xml")"
+fi
+sum3=$(cksum "$TMP/cfg/labwc/rc.xml")
+out=$(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 FULLSCREEN=1 "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+sum4=$(cksum "$TMP/cfg/labwc/rc.xml")
+[ "$sum3" = "$sum4" ] && [ "$(grep -c '<windowRule ' "$TMP/cfg/labwc/rc.xml" || true)" = 1 ] && ok "labwc fullscreen rule is idempotent" || bad "labwc rc.xml changed on second fullscreen run"
+
+out=$("${L[@]}" linux </dev/null 2>&1)
+if ! grep -q 'ToggleFullscreen' "$TMP/cfg/labwc/rc.xml" && grep -q '<name>keepme</name>' "$TMP/cfg/labwc/rc.xml"; then
+    ok "windowed launch removes old QEMU fullscreen rule"
+else
+    bad "labwc fullscreen rule not removed: $(cat "$TMP/cfg/labwc/rc.xml")"
+fi
 
 out=$(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 TOOLS=1 "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
 echo "$out" | grep -q "usb-storage,drive=tools,bootindex=9" && ok "TOOLS=1 attaches helper CD" || bad "TOOLS=1: $out"
@@ -107,6 +126,130 @@ echo "== random passphrase =="
 eval "$(sed -n '/^random_passphrase()/,/^}/p' "$REPO/install.sh")"
 p1=$(random_passphrase); p2=$(random_passphrase)
 [ ${#p1} -eq 20 ] && [ "$p1" != "$p2" ] && ok "rpp: 20 chars, unique ($p1)" || bad "rpp generation"
+
+echo
+echo "== open-file handler =="
+H="$TMP/home"
+mkdir -p "$H/.config/hidden-vm" "$H/vault" "$TMP/hbin" "$TMP/hstate"
+touch "$H/holiday.mp4"
+cat > "$H/.config/hidden-vm/settings.conf" <<EOF
+CONTAINER="$H/holiday.mp4"
+MOUNTPOINT="$H/vault"
+SIZE="40G"
+UNSUPPORTED="off"
+ENCRYPT="yes"
+EOF
+cat > "$H/vault/launch-vm.sh" <<'EOF'
+#!/bin/sh
+echo "LAUNCHED FULLSCREEN=${FULLSCREEN:-unset} PWD=$PWD" >> "$HOME/launch.log"
+EOF
+chmod +x "$H/vault/launch-vm.sh"
+mkdir -p "$H/.config/labwc"
+cat > "$H/.config/labwc/rc.xml" <<'EOF'
+<?xml version="1.0"?>
+<labwc_config>
+  <windowRules>
+    <windowRule title="QEMU" matchOnce="true">
+      <action name="ToggleFullscreen" />
+    </windowRule>
+  </windowRules>
+  <keyboard><name>keepme</name></keyboard>
+</labwc_config>
+EOF
+cat > "$TMP/hbin/zenity" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *--error*) echo "ERRBOX: $*" >> "$TESTLOG"; exit 0 ;;
+  *--password*)
+      case "$*" in
+        *"login password"*) echo "sudopw" ;;
+        *) echo "vaultpw" ;;
+      esac ;;
+esac
+EOF
+mkdir -p "$TMP/runtime"; chmod 700 "$TMP/runtime"
+cat > "$TMP/hbin/sudo" <<'EOF'
+#!/bin/sh
+echo "SUDO: $*" >> "$TESTLOG"
+case "$*" in
+  "-n true") [ -f "$TESTSTATE/sudo_ok" ] && exit 0 || exit 1 ;;
+  "-A -v")
+      pw=$("${SUDO_ASKPASS:?}") || exit 1
+      if [ "$pw" = "sudopw" ]; then : > "$TESTSTATE/sudo_ok"; exit 0; fi; exit 1 ;;
+  "-A cryptsetup open"*)
+      [ "$("${SUDO_ASKPASS:?}")" = "sudopw" ] || exit 1
+      read -r pw; if [ "$pw" = "vaultpw" ]; then : > "$TESTSTATE/luks_open"; exit 0; fi; exit 1 ;;
+  "-A mount /dev/mapper/vault"*) : > "$TESTSTATE/mounted"; exit 0 ;;
+  "-A chown"*|"-A umount"*|"-A cryptsetup close"*|"-A mount "*) exit 0 ;;
+  *) exit 0 ;;
+esac
+EOF
+cat > "$TMP/hbin/mountpoint" <<'EOF'
+#!/bin/sh
+[ -f "$TESTSTATE/mounted" ]
+EOF
+cat > "$TMP/hbin/findmnt" <<'EOF'
+#!/bin/sh
+echo 77
+EOF
+cat > "$TMP/hbin/pgrep" <<'EOF'
+#!/bin/sh
+[ "$1" = "-x" ] && [ -f "$TESTSTATE/labwc_running" ] && exit 0
+exit 1
+EOF
+cat > "$TMP/hbin/pkill" <<'EOF'
+#!/bin/sh
+echo "PKILL: $*" >> "$TESTLOG"
+EOF
+cat > "$TMP/hbin/notify-send" <<'EOF'
+#!/bin/sh
+echo "NOTIFY: $*" >> "$TESTLOG"
+EOF
+chmod +x "$TMP/hbin/"*
+TESTLOG="$TMP/handler.log"; TESTSTATE="$TMP/hstate"
+export TESTLOG TESTSTATE
+: > "$TESTSTATE/labwc_running"
+touch "$TESTLOG"
+out=$(env HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state" XDG_RUNTIME_DIR="$TMP/runtime" \
+    PATH="$TMP/hbin:$PATH" DISPLAY=:99 WAYLAND_DISPLAY= HIDDEN_VM_OPEN_LOCK="$TMP/lock" \
+    HIDDEN_VM_OPEN_MARKER="$TMP/marker" "$REPO/extras/hidden-vm-open" "$H/holiday.mp4" 2>&1)
+if grep -q 'SUDO: -A cryptsetup open --key-file -' "$TESTLOG" \
+   && grep -q 'LAUNCHED FULLSCREEN=0 PWD=.*/home/vault' "$H/launch.log" \
+   && grep -q 'unlocked and mounted' "$H/.local/state/hidden-vm/open.log" \
+   && [ -z "$(find "$TMP/runtime" -name 'askpass*' 2>/dev/null)" ] \
+   && ! grep -q 'ToggleFullscreen' "$H/.config/labwc/rc.xml" \
+   && grep -q '<name>keepme</name>' "$H/.config/labwc/rc.xml" \
+   && grep -q 'PKILL: -HUP -x labwc' "$TESTLOG"; then
+    ok "open handler unlocks via askpass, mounts, drops stale fullscreen rule and starts the VM windowed"
+else
+    bad "open handler first run: $out / $(cat "$TESTLOG") / $(cat "$H/launch.log" 2>/dev/null)"
+fi
+n_before=$(grep -c 'cryptsetup open' "$TESTLOG" || true)
+out=$(env HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state" XDG_RUNTIME_DIR="$TMP/runtime" \
+    PATH="$TMP/hbin:$PATH" DISPLAY=:99 WAYLAND_DISPLAY= HIDDEN_VM_OPEN_LOCK="$TMP/lock" \
+    HIDDEN_VM_OPEN_MARKER="$TMP/marker" "$REPO/extras/hidden-vm-open" "$H/holiday.mp4" 2>&1)
+n_after=$(grep -c 'cryptsetup open' "$TESTLOG" || true)
+if [ "$n_before" = "$n_after" ] && [ "$(grep -c 'LAUNCHED FULLSCREEN=0' "$H/launch.log")" = 2 ]; then
+    ok "opening again while mounted needs no passphrase"
+else
+    bad "open handler second run: $out / $(cat "$TESTLOG")"
+fi
+
+echo
+echo "== desktop integration =="
+H2="$TMP/home2"; mkdir -p "$H2/.config"
+msg() { :; }
+SCRIPT_DIR="$REPO"
+eval "$(sed -n '/^install_open_handler()/,/^}/p' "$REPO/install.sh")"
+if XDG_CONFIG_HOME="$H2/.config" HOME="$H2" install_open_handler >/dev/null 2>&1 \
+   && [ -x "$H2/.local/bin/hidden-vm-open" ] \
+   && [ -f "$H2/.local/share/mime/packages/hidden-vm.xml" ] \
+   && grep -q 'MimeType=application/x-hidden-vm' "$H2/.local/share/applications/hidden-vm-open.desktop" \
+   && grep -q 'application/x-hidden-vm=hidden-vm-open.desktop' "$H2/.config/mimeapps.list"; then
+    ok "desktop MIME handler installed and registered"
+else
+    bad "desktop integration install: $(ls -R "$H2" 2>/dev/null | head -20)"
+fi
 
 echo
 echo "-------------------------------------"

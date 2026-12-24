@@ -17,8 +17,9 @@ stage() {  # platform
     cp extras/bypass.cmd extras/autounattend.xml "$d/extras/"
     case "$p" in
         linux)
-            cp extras/install-macos.sh extras/setup-autoboot.sh extras/custom_win "$d/extras/"
-            chmod +x "$d/install.sh" "$d/extras/"*.sh "$d/extras/custom_win" ;;
+            cp extras/install-macos.sh extras/setup-autoboot.sh extras/custom_win \
+               extras/hidden-vm-open extras/hidden-vm.xml "$d/extras/"
+            chmod +x "$d/install.sh" "$d/extras/"*.sh "$d/extras/custom_win" "$d/extras/hidden-vm-open" ;;
         macos)
             cp extras/install-macos.sh "$d/extras/"
             chmod +x "$d/install.sh" "$d/extras/install-macos.sh" ;;

@@ -19,7 +19,9 @@ whatever you install).
 - OS picker: Windows 11, or Linux (Debian / Ubuntu / Fedora / custom URL) with the ISO downloaded for you - or boot any local ISO file on your system and keep it saved for later
 - Multi-OS vaults: sideload one or many OSes, each with its own disk, chosen from a boot menu
 - Driver installer for Windows guests (`install-drivers.ps1`): all virtio drivers in one go
-- Starts fullscreen automatically (including Wayland/labwc desktops where QEMU's `-full-screen` is ignored) and sizes the guest display to the host screen so there are no black bars
+- Runs in a normal window by default (minimize it and use other apps while the VM keeps running); `FULLSCREEN=1` starts fullscreen instead, including on Wayland/labwc desktops
+- On Linux, double-click the `.mp4` file itself: it is recognised as a vault (not a video), asks for the passphrase, unlocks and mounts it for you and starts the VM (no manual `cryptsetup` / `mount`)
+- Sizes the guest display to the host screen so there are no black bars
 - Windows guests tune themselves on first login: drivers, best resolution (retried after the driver's first reboot), power plan, no animations - no manual steps
 - Win11Debloat bundled for Windows guests (`debloat-windows.cmd`): strip the bloatware
 - VM disk, configs and ISOs all live *inside* the container
@@ -32,7 +34,7 @@ whatever you install).
 
 | Platform | What you need |
 |----------|---------------|
-| Linux    | `cryptsetup`, `qemu-system-*`, UEFI firmware (`qemu-efi-aarch64` / `ovmf`), `qemu-utils`, `curl` |
+| Linux    | `cryptsetup`, `qemu-system-*`, UEFI firmware (`qemu-efi-aarch64` / `ovmf`), `qemu-utils`, `curl`; optional `zenity` (or `kdialog`/`yad`) for the passphrase dialog when opening the `.mp4` (otherwise run from a terminal) |
 | macOS    | [Homebrew](https://brew.sh), then `brew install qemu` (container uses built-in `hdiutil`) |
 | Windows  | Windows 11 or 10 + WSL2 (`wsl --install Ubuntu`) — the installer runs inside WSL |
 
@@ -79,6 +81,23 @@ size, and a passphrase. The installer then:
    tunes itself at first login.
 
 ## Daily use
+
+**Just open `holiday.mp4`** (double-click it in your file manager, or
+`~/holiday.mp4` on the command line). The installed handler:
+
+1. Recognises the LUKS vault (it shows as "hidden-vm encrypted vault" rather than a video)
+2. Asks for the vault passphrase, and for your computer login password if `sudo` needs it
+3. Unlocks the LUKS container, mounts it at `~/vault` and starts the VM in a window
+4. Next time you open the file while the vault is still mounted, no passwords are needed - the VM just starts
+
+The vault stays mounted after the VM closes (until you lock it or reboot),
+so opening the file again is instant. Lock it when you want with:
+
+```bash
+sudo umount ~/vault && sudo cryptsetup close vault
+```
+
+The traditional manual route still works too:
 
 ```bash
 # unlock
@@ -131,24 +150,33 @@ updates the saved settings so all other commands use the new name. Refuses
 to run while the vault is mounted. (Installed to `/usr/local/bin` by the
 installer; the source is `extras/custom_win`.)
 
-## Fullscreen and display size
+## Windowed or fullscreen
 
-The launcher starts the VM fullscreen by default (`FULLSCREEN=0` opts out).
+The launcher starts the VM in a **window** by default, so you can minimize
+it, move it or switch to other apps while Windows keeps running. The QEMU
+menu bar is hidden (`show-menubar=off`) and `zoom-to-fit=on` scales the
+guest inside the window.
+
+Start fullscreen instead with `FULLSCREEN=1`:
+
+```bash
+FULLSCREEN=1 ~/vault/launch-vm.sh
+```
 
 On **labwc** (Raspberry Pi OS / Lubuntu Wayland, etc.) QEMU's own
-`-full-screen` flag is ignored by the compositor. The launcher therefore
-adds a `windowRule` for QEMU to `~/.config/labwc/rc.xml` (idempotent; the
-first change is backed up as `rc.xml.bak`) and reloads labwc - so the VM
-fills the screen without any manual setup. QEMU's GTK menu bar is hidden
-(`show-menubar=off`) so the guest gets the whole screen, not a 30px strip
-less. `Ctrl+Alt+F` toggles fullscreen while running too.
+`-full-screen` flag is ignored by the compositor. With `FULLSCREEN=1` the
+launcher therefore adds a `windowRule` for QEMU to
+`~/.config/labwc/rc.xml` (idempotent; the first change is backed up as
+`rc.xml.bak`) and reloads labwc. In windowed mode (the default) it removes
+that rule again if an older version installed it, so the VM really stays a
+window. `Ctrl+Alt+F` toggles fullscreen while running too.
 
 The launcher defaults to 2560M RAM and 3 vCPUs (`RAM=3G CPUS=2` overrides).
 
-To avoid black bars the launcher passes the host screen's current
-resolution to the GPU (`xrandr` or `wlr-randr`, with `XRES=1600 YRES=900`
-as a manual override). Inside Windows the tuning script picks the largest
-mode the VirtIO GPU offers (the host resolution, normally 1600x900) and
+To size the guest display to the host screen the launcher passes the host
+screen's current resolution to the GPU (`xrandr` or `wlr-randr`, with
+`XRES=1600 YRES=900` as a manual override). Inside Windows the tuning
+script picks that mode (the EDID preferred mode, normally 1600x900) and
 keeps retrying automatically at the next logon if the GPU driver was not
 active yet. Other OSes: pick the matching resolution in their display
 settings.
@@ -162,8 +190,9 @@ If you'd rather not run the launcher by hand, install the systemd watcher:
 ```
 
 From then on, the VM starts by itself the moment the vault is mounted
-(a systemd user path unit watches the mountpoint). Disable it with
-`systemctl --user disable --now vault-autoboot.path`.
+(a systemd user service polls the mountpoint). It cooperates with the
+double-click handler through a lock, so only one VM starts. Disable it with
+`systemctl --user disable --now vault-autoboot.service`.
 
 ## Multiple OSes
 
