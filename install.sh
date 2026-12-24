@@ -316,8 +316,66 @@ fi
 
 [ -f "$DISK" ] || qemu-img create -f qcow2 "$DISK" 30G
 
+# Fullscreen on by default; FULLSCREEN=0 keeps the plain window.
+FULLSCREEN="${FULLSCREEN:-1}"
 FS_OPT=()
-[ "${FULLSCREEN:-0}" = 1 ] && FS_OPT=(-full-screen)
+[ "$FULLSCREEN" = 1 ] && FS_OPT=(-full-screen)
+
+# Under labwc (Wayland on Raspberry Pi OS, Lubuntu, ...) QEMU's -full-screen
+# is ignored, so install a window rule that fullscreens QEMU on sight.
+# Idempotent: only edits the file the first time, then reloads labwc.
+ensure_labwc_fullscreen() {
+    [ "${HIDDEN_VM_LABWC:-1}" = 1 ] || return 0
+    [ "$FULLSCREEN" = 1 ] || return 0
+    if ! pgrep -x labwc >/dev/null 2>&1 && [ "${HIDDEN_VM_LABWC_FORCE:-0}" != 1 ]; then return 0; fi
+    local rc="${XDG_CONFIG_HOME:-$HOME/.config}/labwc/rc.xml"
+    mkdir -p "$(dirname "$rc")"
+    if python3 - "$rc" <<'PY'
+import os, shutil, sys, xml.etree.ElementTree as ET
+path = sys.argv[1]
+if os.path.exists(path):
+    try:
+        root = ET.parse(path).getroot()
+    except Exception:
+        shutil.copy2(path, path + ".bak")
+        root = ET.Element("labwc_config")
+else:
+    root = ET.Element("labwc_config")
+if root.tag != "labwc_config":
+    sys.exit(0)
+def fullscreens_qemu(root):
+    rules = root.find("windowRules")
+    if rules is None:
+        return False
+    for r in rules.findall("windowRule"):
+        if r.get("title") == "QEMU" and any(a.get("name") == "ToggleFullscreen" for a in r.findall("action")):
+            return True
+    return False
+if fullscreens_qemu(root):
+    sys.exit(3)
+rules = root.find("windowRules")
+if rules is None:
+    rules = ET.SubElement(root, "windowRules")
+r = ET.SubElement(rules, "windowRule", {"title": "QEMU", "matchOnce": "true"})
+ET.SubElement(r, "action", {"name": "ToggleFullscreen"})
+try:
+    ET.indent(root, space="  ")
+except AttributeError:
+    pass
+if os.path.exists(path):
+    shutil.copy2(path, path + ".bak")
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    f.write('<?xml version="1.0"?>\n')
+    f.write(ET.tostring(root, encoding="unicode"))
+    f.write("\n")
+os.replace(tmp, path)
+PY
+    then
+        if [ "${HIDDEN_VM_RELOAD:-1}" = 1 ]; then pkill -HUP -x labwc 2>/dev/null || true; fi
+    fi
+}
+# (called just before QEMU starts, so the compositor reloads before the window maps)
 
 # Instant boot: resume from a snapshot if one exists (see vmctl.sh).
 # Create it once with:  ./vmctl.sh save     (while the VM is running and idle)
@@ -334,25 +392,89 @@ AIO_OPT=""
 
 ISO_OPTS=()
 n=0
-add_iso() {
+add_iso() {  # bootindex starts at 1: the OS disk (bootindex 0) is always tried first
     ISO_OPTS+=(-drive "file=$1,media=cdrom,if=none,id=cd$n")
-    ISO_OPTS+=(-device "usb-storage,drive=cd$n")
+    ISO_OPTS+=(-device "usb-storage,drive=cd$n,bootindex=$((n+1))")
     n=$((n+1))
 }
 [ -n "$ISO" ] && add_iso "$ISO"
 [ -f "$VMDIR/virtio-win.iso" ] && add_iso "$VMDIR/virtio-win.iso"
 
-DEV_OPTS=(-nic "user,model=virtio-net-pci")
-if [ "$HAS_PCI" = 1 ]; then
-    DEV_OPTS+=(-device qemu-xhci -device usb-kbd -device usb-tablet -device virtio-gpu-pci)
+# Tools CD (autounattend.xml, optimize-windows.ps1, ...): attached only
+# while it is useful - during a first-time install (automatic on a brand-new
+# empty disk, or INSTALL=1) or on demand with TOOLS=1. On a normal boot it
+# is left out: UEFI would probe it before Windows and snapshots would then
+# depend on it being attached every time.
+CD_OPT=()
+TOOLS_CD="$VMDIR/../windows-tools.iso"
+[ -f "$TOOLS_CD" ] || TOOLS_CD="$VMDIR/windows-tools.iso"
+INSTALL_MODE="${INSTALL:-}"
+if [ -z "$INSTALL_MODE" ] && [ -f "$TOOLS_CD" ] && [ -f "$DISK" ] \
+   && ! qemu-img map --output=json "$DISK" 2>/dev/null | grep -q '"present": true'; then
+    INSTALL_MODE=1
+fi
+if [ -f "$TOOLS_CD" ] && { [ "$INSTALL_MODE" = 1 ] || [ "${TOOLS:-0}" = 1 ]; }; then
+    CD_OPT+=(
+        -drive "file=$TOOLS_CD,media=cdrom,if=none,id=tools"
+        -device "usb-storage,drive=tools,bootindex=9"
+    )
+    : > "$VMDIR/.tools-attached"
+    echo "Tools CD attached ($TOOLS_CD)"
+else
+    rm -f "$VMDIR/.tools-attached"
 fi
 
+# Match the GPU's preferred resolution to the host screen so the guest can
+# run 1:1 with no black bars. Override with XRES=1600 YRES=900.
+XR="${XRES:-}"; YR="${YRES:-}"
+if [ -z "$XR" ] || [ -z "$YR" ]; then
+    dims=""
+    if command -v xrandr >/dev/null 2>&1; then
+        # try the inherited DISPLAY first, then :0 (systemd/autoboot has none)
+        for d in "${DISPLAY:-}" ":0"; do
+            [ -n "$d" ] || continue
+            dims=$(DISPLAY="$d" xrandr 2>/dev/null | awk '/ connected/ { for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+x[0-9]+[+]/) { split($i, a, "+"); print a[1]; exit } }')
+            [ -n "$dims" ] && break
+        done
+    fi
+    if [ -z "$dims" ] && command -v wlr-randr >/dev/null 2>&1; then
+        rt="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+        for wd in "${WAYLAND_DISPLAY:-}" "wayland-0" "wayland-1"; do
+            [ -n "$wd" ] || continue
+            dims=$(XDG_RUNTIME_DIR="$rt" WAYLAND_DISPLAY="$wd" wlr-randr 2>/dev/null | awk '/current/ { print $1; exit }')
+            [ -n "$dims" ] && break
+        done
+    fi
+    case "$dims" in
+        [0-9]*x[0-9]*) XR="${dims%x*}"; YR="${dims#*x}" ;;
+    esac
+fi
+GPU_DEV="virtio-gpu-pci"
+if [ -n "$XR" ] && [ -n "$YR" ]; then GPU_DEV="virtio-gpu-pci,xres=$XR,yres=$YR"; fi
+
+DEV_OPTS=(-nic "user,model=virtio-net-pci")
+if [ "$HAS_PCI" = 1 ]; then
+    DEV_OPTS+=(-device qemu-xhci -device usb-kbd -device usb-tablet -device "$GPU_DEV")
+fi
+
+# OS disk first in the firmware boot order (bootindex=0): UEFI boots the OS
+# directly instead of trying (and failing on) attached CD-ROMs first.
+DISK_OPTS=()
+if [ "$HAS_PCI" = 1 ]; then
+    DISK_OPTS=(-drive "file=$DISK,if=none,id=hd0,cache=writeback,discard=unmap$AIO_OPT"
+               -device "virtio-blk-pci,drive=hd0,bootindex=0")
+else
+    DISK_OPTS=(-drive "file=$DISK,if=virtio,cache=writeback,discard=unmap$AIO_OPT")
+fi
+
+ensure_labwc_fullscreen
 rm -f "$VMDIR/mon.sock"
 exec "$QEMU" "${MACHINE[@]}" "${ACCEL[@]}" -smp "$CPUS" -m "$RAM" \
     "${VARS_OPTS[@]}" \
-    -drive "file=$DISK,if=virtio,cache=writeback,discard=unmap$AIO_OPT" \
+    "${DISK_OPTS[@]}" \
     "${DEV_OPTS[@]}" \
     "${ISO_OPTS[@]}" \
+    ${CD_OPT[@]+"${CD_OPT[@]}"} \
     -monitor "unix:$VMDIR/mon.sock,server,nowait" \
     -serial "file:$VMDIR/serial.log" \
     ${FS_OPT[@]+"${FS_OPT[@]}"} \
@@ -380,6 +502,15 @@ case "$cmd" in
     list) hmp="info snapshots" ;;
     *) echo "usage: $0 save|del|list [name]"; exit 1 ;;
 esac
+if [ "$cmd" = save ]; then
+    for m in "$HERE/.tools-attached" "$HERE/windows/.tools-attached"; do
+        if [ -f "$m" ]; then
+            echo "Refusing to save a snapshot while the helper CD is attached (TOOLS=1/INSTALL=1 run)."
+            echo "Restart normally (no TOOLS/INSTALL), then run '$0 save' again."
+            exit 1
+        fi
+    done
+fi
 exec python3 - "$SOCK" "$hmp" <<'PY'
 import socket, sys, time
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

@@ -29,9 +29,16 @@ t "arrow left wraps"      '\x1b[D\n' gamma
 
 echo
 echo "== launcher generation + boot menu (stub QEMU) =="
-mkdir -p "$TMP/vault" "$TMP/bin"
+mkdir -p "$TMP/vault" "$TMP/bin" "$TMP/cfg/labwc"
 printf 'windows|disk-windows.qcow2|Win11_test.iso\nlinux|disk-linux.qcow2|debian_test.iso\n' > "$TMP/vault/vms.conf"
-touch "$TMP/vault/Win11_test.iso" "$TMP/vault/debian_test.iso"
+touch "$TMP/vault/Win11_test.iso" "$TMP/vault/debian_test.iso" "$TMP/windows-tools.iso"
+# pre-existing labwc config must be preserved when the fullscreen rule is added
+printf '<labwc_config><theme><name>keepme</name></theme></labwc_config>\n' > "$TMP/cfg/labwc/rc.xml"
+# an "installed" disk has allocated data; a fresh blank qcow2 has none
+for os in windows linux; do
+    qemu-img create -q -f qcow2 "$TMP/vault/disk-$os.qcow2" 1M
+    qemu-io -c 'write -P 0xaa 0 4096' "$TMP/vault/disk-$os.qcow2" >/dev/null
+done
 printf '#!/bin/sh\necho "STUB: $*"\n' > "$TMP/bin/qemu-system-aarch64"
 chmod +x "$TMP/bin/qemu-system-aarch64"
 
@@ -42,15 +49,40 @@ eval "$(awk '/^write_launcher\(\)/{f=1} f && /multi-OS registry/{exit} f' "$REPO
 write_launcher >/dev/null 2>&1
 if bash -n "$TMP/vault/launch-vm.sh"; then ok "generated launcher syntax"; else bad "generated launcher syntax"; fi
 
-out=$(PATH="$TMP/bin:$PATH" "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+L=(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 "$TMP/vault/launch-vm.sh")
+out=$("${L[@]}" </dev/null 2>&1)
 echo "$out" | grep -q "Booting: windows" && ok "default entry = windows" || bad "default entry: $out"
 echo "$out" | grep -q "Win11_test.iso" && ok "windows ISO attached" || bad "windows ISO not attached"
+echo "$out" | grep -q "id=tools" && bad "tools CD attached on normal boot" || ok "tools CD left out on normal boot"
+echo "$out" | grep -q 'virtio-blk-pci,drive=hd0,bootindex=0' && ok "OS disk bootindex 0" || bad "OS disk bootindex: $out"
+echo "$out" | grep -q 'virtio-gpu-pci,xres=1600,yres=900' && ok "GPU matches host resolution 1600x900" || bad "GPU resolution args missing: $out"
+echo "$out" | grep -q -- '-full-screen' && ok "fullscreen enabled by default" || bad "fullscreen not default: $out"
+if grep -q 'windowRule title="QEMU" matchOnce="true"' "$TMP/cfg/labwc/rc.xml" && grep -q 'name="ToggleFullscreen"' "$TMP/cfg/labwc/rc.xml" \
+   && grep -q '<name>keepme</name>' "$TMP/cfg/labwc/rc.xml"; then
+    ok "labwc fullscreen rule added, existing config kept"
+else
+    bad "labwc rc.xml merge: $(cat "$TMP/cfg/labwc/rc.xml")"
+fi
+sum1=$(cksum "$TMP/cfg/labwc/rc.xml")
 
-out=$(PATH="$TMP/bin:$PATH" "$TMP/vault/launch-vm.sh" linux </dev/null 2>&1)
+out=$("${L[@]}" linux </dev/null 2>&1)
 echo "$out" | grep -q "Booting: linux" && ok "explicit entry = linux" || bad "explicit entry: $out"
 echo "$out" | grep -q "debian_test.iso" && ok "linux ISO attached" || bad "linux ISO not attached"
+sum2=$(cksum "$TMP/cfg/labwc/rc.xml")
+[ "$sum1" = "$sum2" ] && [ "$(grep -c '<windowRule ' "$TMP/cfg/labwc/rc.xml")" = 1 ] && ok "labwc rule is idempotent" || bad "labwc rc.xml changed on second run"
 
-out=$(PATH="$TMP/bin:$PATH" "$TMP/vault/launch-vm.sh" nope </dev/null 2>&1 || true)
+out=$(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 TOOLS=1 "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+echo "$out" | grep -q "usb-storage,drive=tools,bootindex=9" && ok "TOOLS=1 attaches helper CD" || bad "TOOLS=1: $out"
+
+printf 'fresh|disk-fresh.qcow2|fresh.iso\n' >> "$TMP/vault/vms.conf"
+touch "$TMP/vault/fresh.iso"
+out=$("${L[@]}" fresh </dev/null 2>&1)
+echo "$out" | grep -q "usb-storage,drive=tools,bootindex=9" && echo "$out" | grep -q "Tools CD attached" && ok "blank disk auto-enables first-install helper CD" || bad "auto install mode: $out"
+
+out=$(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 INSTALL=1 "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+echo "$out" | grep -q "usb-storage,drive=tools,bootindex=9" && ok "INSTALL=1 attaches helper CD" || bad "INSTALL=1: $out"
+
+out=$("${L[@]}" nope </dev/null 2>&1 || true)
 echo "$out" | grep -q "Unknown OS" && ok "unknown entry rejected" || bad "unknown entry not rejected"
 
 echo

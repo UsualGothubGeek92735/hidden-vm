@@ -19,6 +19,8 @@ whatever you install).
 - OS picker: Windows 11, or Linux (Debian / Ubuntu / Fedora / custom URL) with the ISO downloaded for you - or boot any local ISO file on your system and keep it saved for later
 - Multi-OS vaults: sideload one or many OSes, each with its own disk, chosen from a boot menu
 - Driver installer for Windows guests (`install-drivers.ps1`): all virtio drivers in one go
+- Starts fullscreen automatically (including Wayland/labwc desktops where QEMU's `-full-screen` is ignored) and sizes the guest display to the host screen so there are no black bars
+- Windows guests tune themselves on first login: drivers, best resolution (retried after the driver's first reboot), power plan, no animations - no manual steps
 - Win11Debloat bundled for Windows guests (`debloat-windows.cmd`): strip the bloatware
 - VM disk, configs and ISOs all live *inside* the container
 - `install` / `update` / `delete` / `unsupported mode` menu - navigate with `a`/`d` (or arrow keys) and Enter
@@ -71,8 +73,10 @@ size, and a passphrase. The installer then:
 1. Creates the encrypted container
 2. Mounts it at `~/vault`
 3. Downloads the virtio driver ISO and prepares a launcher
-4. Prints where to put your OS ISO (e.g. the Windows 11 Arm64 ISO from
-   <https://www.microsoft.com/software-download/windows11arm64>)
+4. Fetches or asks for your OS ISO, then just run `~/vault/launch-vm.sh`.
+   On a brand-new (empty) disk the launcher notices this is a first install
+   and attaches the helper CD so Windows Setup finds `autounattend.xml` and
+   tunes itself at first login.
 
 ## Daily use
 
@@ -104,7 +108,9 @@ RESUME=0 ~/vault/launch-vm.sh # force a normal cold boot once
 
 Resume skips firmware, bootloader and Windows startup entirely. Caveats:
 the clock jumps to the current time after resume, and you should save the
-snapshot from an idle desktop, not while something is installing.
+snapshot from an idle desktop, not while something is installing, and during
+a normal boot (`TOOLS=1`/`INSTALL=1` attach an extra CD which is left out
+normally, so a snapshot taken with it would not match on the next launch).
 
 ## Renaming the container
 
@@ -120,13 +126,24 @@ updates the saved settings so all other commands use the new name. Refuses
 to run while the vault is mounted. (Installed to `/usr/local/bin` by the
 installer; the source is `extras/custom_win`.)
 
-## Fullscreen
+## Fullscreen and display size
 
-- While the VM window is open: press **Ctrl+Alt+F** (QEMU's shortcut, works any time)
-- Or start it fullscreen: `FULLSCREEN=1 ./launch-vm.sh`
+The launcher starts the VM fullscreen by default (`FULLSCREEN=0` opts out).
 
-For a nicer fullscreen experience raise the resolution inside the guest
-(Windows: right-click the desktop → Display settings).
+On **labwc** (Raspberry Pi OS / Lubuntu Wayland, etc.) QEMU's own
+`-full-screen` flag is ignored by the compositor. The launcher therefore
+adds a `windowRule` for QEMU to `~/.config/labwc/rc.xml` (idempotent; the
+first change is backed up as `rc.xml.bak`) and reloads labwc - so the VM
+fills the screen without any manual setup. See `Ctrl+Alt+F` to toggle while
+running works too.
+
+To avoid black bars the launcher passes the host screen's current
+resolution to the GPU (`xrandr` or `wlr-randr`, with `XRES=1600 YRES=900`
+as a manual override). Inside Windows the tuning script picks the largest
+mode the VirtIO GPU offers (the host resolution, normally 1600x900) and
+keeps retrying automatically at the next logon if the GPU driver was not
+active yet. Other OSes: pick the matching resolution in their display
+settings.
 
 ## Auto-boot on mount (Linux)
 
@@ -157,7 +174,29 @@ The launcher is a small boot menu:
 ~/vault/launch-vm.sh linux      # boot a specific entry directly
 ```
 
-## Drivers (Windows guests)
+## Windows helpers (install / drivers / tuning)
+
+The launcher only attaches the helper CD (`windows-tools.iso`) when it is
+useful:
+
+- **First install**: automatic on a brand-new empty disk, or `INSTALL=1 ./launch-vm.sh`
+  to boot an install ISO again later.
+- **On demand**: `TOOLS=1 ./launch-vm.sh` attaches it during a normal boot, so
+  `D:\` / `E:\` contains `optimize-windows.cmd` (tuning + resolution) and
+  `install-drivers.ps1`.
+
+On a normal boot the CD is detached, the OS disk has boot priority 0 and
+CD-ROMs get higher boot indexes - so UEFI boots Windows directly (no
+`BdsDxe: failed to load ... CD-ROM`) and snapshot resume never sees a
+changed device list.
+
+`optimize-windows.ps1` runs by itself at first login. It installs the
+VirtIO drivers, disables fast startup (hybrid shutdown could bring Windows
+back with dead USB input in QEMU), applies power/visual tuning and sets the
+best display resolution. If the GPU driver only becomes active after the
+first reboot, it copies itself to the user profile and schedules a one-time
+`RunOnce` retry at the next logon. Run the local copy any time with
+`%LOCALAPPDATA%\hidden-vm\optimize-windows.ps1`.
 
 `install-drivers.ps1` is placed in the vault. Inside the Windows guest,
 with the driver ISO attached, run it **as Administrator**:
