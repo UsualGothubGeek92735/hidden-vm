@@ -14,6 +14,7 @@ whatever you install).
 
 ## Features
 
+- Self-installing: the setup script checks for its requirements (QEMU, UEFI firmware, cryptsetup, ISO tools, ...) and installs anything missing with your package manager (apt-get, dnf/yum, pacman, zypper or Homebrew)
 - Encrypted container named `*.mp4` (LUKS on Linux, encrypted disk image on macOS) - or **unencrypted** if you choose, still named `*.mp4`
 - Passphrase handling: type your own, or type `rpp` and the PC generates a random passphrase for you (shown once)
 - OS picker: Windows 11, or Linux (Debian / Ubuntu / Fedora / custom URL) with the ISO downloaded for you - or boot any local ISO file on your system and keep it saved for later
@@ -32,11 +33,25 @@ whatever you install).
 
 ## Requirements
 
-| Platform | What you need |
+| Platform | What you need (installed automatically when missing) |
 |----------|---------------|
-| Linux    | `cryptsetup`, `qemu-system-*`, UEFI firmware (`qemu-efi-aarch64` / `ovmf`), `qemu-utils`, `curl`; optional `zenity` (or `kdialog`/`yad`) for the passphrase dialog when opening the `.mp4` (otherwise run from a terminal) |
-| macOS    | [Homebrew](https://brew.sh), then `brew install qemu` (container uses built-in `hdiutil`) |
-| Windows  | Windows 11 or 10 + WSL2 (`wsl --install Ubuntu`) — the installer runs inside WSL |
+| Linux    | `cryptsetup`, QEMU for your architecture (`qemu-system-*` plus the GUI display module), UEFI firmware (`qemu-efi-aarch64` on ARM, `ovmf` on x86), `qemu-utils` / `qemu-img`, `curl`, `e2fsprogs` (`mkfs.ext4`), `python3`, `unzip` and an ISO tool (`genisoimage` / `mkisofs`); on a graphical desktop `zenity` (or `kdialog`/`yad`) for the passphrase dialog when opening the `.mp4` |
+| macOS    | [Homebrew](https://brew.sh) and `qemu` (the container itself uses built-in `hdiutil`) |
+| Windows  | Windows 11 or 10 + WSL2 with Ubuntu — run `extras\install-windows.ps1` from PowerShell; the Linux dependencies are installed automatically inside WSL |
+
+The installer checks all of these before installing or updating. If anything
+is missing it installs the packages itself (your login password may be asked
+for by `sudo` / Homebrew):
+
+- Debian, Ubuntu, Raspberry Pi OS and WSL Ubuntu: `apt-get`
+- Fedora / RHEL: `dnf` or `yum`
+- Arch / Manjaro: `pacman`
+- openSUSE: `zypper`
+- macOS: Homebrew (installed first if `brew` itself is missing)
+
+On Windows, `extras\install-windows.ps1` offers to install WSL + Ubuntu when
+they are not set up yet. Run it from an Administrator PowerShell if WSL is
+missing.
 
 Disk space: the container is sparse; a Windows VM needs ~35 GB real space
 for a 40 GB container.
@@ -69,8 +84,9 @@ cd hidden-vm
 ./install.sh
 ```
 
-Pick **1) Install**, choose a container path (default `~/holiday.mp4`), a
-size, and a passphrase. The installer then:
+The script first checks the dependencies listed above and installs anything
+missing. Pick **1) Install**, choose a container path (default
+`~/holiday.mp4`), a size, and a passphrase. The installer then:
 
 1. Creates the encrypted container
 2. Mounts it at `~/vault`

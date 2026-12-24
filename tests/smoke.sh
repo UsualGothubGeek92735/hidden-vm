@@ -258,6 +258,149 @@ else
 fi
 
 echo
+echo "== dependency check + auto-install =="
+eval "$(awk '/^on_linux\(\)/{f=1} /^check_deps_macos\(\)/{f=0} f' "$REPO/install.sh")"
+eval "$(awk '/^check_deps\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$REPO/install.sh")"
+has_word() { case " $1 " in *" $2 "*) return 0 ;; *) return 1 ;; esac; }
+OS=linux; GUEST_ARCH=aarch64
+unset DISPLAY WAYLAND_DISPLAY
+p=$(linux_package_list apt-get)
+if has_word "$p" cryptsetup-bin && has_word "$p" qemu-utils && has_word "$p" qemu-system-arm \
+   && has_word "$p" qemu-system-gui && has_word "$p" qemu-efi-aarch64 && has_word "$p" genisoimage \
+   && has_word "$p" python3 && has_word "$p" curl && ! has_word "$p" ovmf; then
+    ok "apt aarch64 package list (QEMU arm, GUI module, AAVMF firmware)"
+else
+    bad "apt aarch64 packages: $p"
+fi
+GUEST_ARCH=x86_64
+p=$(linux_package_list apt-get)
+if has_word "$p" qemu-system-x86 && has_word "$p" qemu-system-gui && has_word "$p" ovmf \
+   && ! has_word "$p" qemu-system-arm && ! has_word "$p" qemu-efi-aarch64; then
+    ok "apt x86_64 package list (QEMU x86, GUI module, OVMF firmware)"
+else
+    bad "apt x86_64 packages: $p"
+fi
+p=$(linux_package_list dnf)
+if has_word "$p" cryptsetup && has_word "$p" qemu-img && has_word "$p" curl && has_word "$p" python3; then
+    ok "dnf package list (basic deps)"
+else
+    bad "dnf packages: $p"
+fi
+p=$(linux_package_list pacman)
+if has_word "$p" cryptsetup && has_word "$p" qemu-base && has_word "$p" curl && has_word "$p" python; then
+    ok "pacman package list (basic deps)"
+else
+    bad "pacman packages: $p"
+fi
+p=$(linux_package_list zypper)
+if has_word "$p" cryptsetup && has_word "$p" qemu-tools && has_word "$p" curl && has_word "$p" python3; then
+    ok "zypper package list (basic deps)"
+else
+    bad "zypper packages: $p"
+fi
+p=$(linux_package_list dnf)
+has_word "$p" qemu-system-x86 && has_word "$p" edk2-ovmf && ok "dnf x86_64 firmware/QEMU" || bad "dnf x86_64: $p"
+GUEST_ARCH=aarch64
+p=$(linux_package_list pacman)
+has_word "$p" qemu-base && has_word "$p" edk2-armvirt && ok "pacman aarch64 QEMU base + firmware" || bad "pacman aarch64: $p"
+
+# fw candidates must include the launcher's paths (and the new distro paths)
+if fw_candidates aarch64 | grep -q '/usr/share/AAVMF/AAVMF_CODE.fd' \
+   && fw_candidates aarch64 | grep -q '/usr/share/edk2/aarch64/QEMU_CODE.fd' \
+   && fw_candidates x86_64 | grep -q '/usr/share/OVMF/OVMF_CODE.fd' \
+   && fw_candidates x86_64 | grep -q '/usr/share/edk2/ovmf/OVMF_CODE.fd'; then
+    ok "firmware search paths (AAVMF, OVMF, edk2)"
+else
+    bad "firmware paths: $(fw_candidates aarch64) / $(fw_candidates x86_64)"
+fi
+
+# End-to-end check + auto-install with a fake apt-get / sudo and a PATH that
+# has none of the required tools installed.
+D="$TMP/deps"
+mkdir -p "$D/bin" "$D"
+ln -s "$(command -v id)" "$D/bin/id"
+ln -s "$(command -v env)" "$D/bin/env"
+cat > "$D/bin/sudo" <<'EOF'
+#!/bin/bash
+echo "SUDO: $*" >> "$TESTLOG"
+exec "$@"
+EOF
+cat > "$D/bin/apt-get" <<'EOF'
+#!/bin/bash
+echo "APT: $*" >> "$TESTLOG"
+if [ "${1:-}" = "install" ]; then
+    for c in cryptsetup qemu-img curl mkfs.ext4 python3 unzip genisoimage qemu-system-aarch64 zenity; do
+        printf '#!/bin/sh\nexit 0\n' > "$TESTBIN/$c"
+        /bin/chmod +x "$TESTBIN/$c"
+    done
+    : > "$TESTFW"
+fi
+exit 0
+EOF
+chmod +x "$D/bin/sudo" "$D/bin/apt-get"
+cat > "$D/run.sh" <<'EOF'
+#!/bin/bash
+D="$1"; REPO="$2"
+set -uo pipefail
+export TESTLOG="$D/apt.log" TESTFW="$D/fw.fd" TESTBIN="$D/bin"
+eval "$(awk '/^on_linux\(\)/{f=1} /^check_deps_macos\(\)/{f=0} f' "$REPO/install.sh")"
+eval "$(awk '/^check_deps\(\) \{/{f=1} f{print} f&&/^\}/{exit}' "$REPO/install.sh")"
+msg() { echo "MSG: $*" >> "$D/output.log"; }
+warn() { echo "WARN: $*" >> "$D/output.log"; }
+die() { echo "DIE: $*" >> "$D/output.log"; exit 1; }
+OS=linux; GUEST_ARCH=aarch64
+firmware_found() { [ -f "$TESTFW" ]; }
+export PATH="$D/bin"
+# GUI desktop with no dialog tool: zenity is requested
+DISPLAY=:99 WAYLAND_DISPLAY= linux_package_list apt-get > "$D/list_gui.txt"
+# WSL gets no Linux desktop zenity requirement
+OS=wsl DISPLAY=:99 WAYLAND_DISPLAY= linux_package_list apt-get > "$D/list_wsl.txt"
+unset DISPLAY WAYLAND_DISPLAY
+OS=linux
+if check_deps; then echo "first-check-ok" >> "$D/result.txt"; fi
+n1=0; while IFS= read -r l; do case "$l" in APT:*) n1=$((n1+1));; esac; done < "$TESTLOG"
+if check_deps; then echo "second-check-ok" >> "$D/result.txt"; fi
+n2=0; while IFS= read -r l; do case "$l" in APT:*) n2=$((n2+1));; esac; done < "$TESTLOG"
+echo "apt-calls-before=$n1 after=$n2" >> "$D/result.txt"
+EOF
+chmod +x "$D/run.sh"
+/bin/bash "$D/run.sh" "$D" "$REPO" >/dev/null 2>&1 || true
+if grep -q 'Dependencies installed' "$D/output.log" && grep -q 'Dependencies OK' "$D/output.log" \
+   && grep -q 'Missing dependencies: .*qemu-system-aarch64' "$D/output.log" \
+   && grep -q 'UEFI firmware' "$D/output.log" \
+   && grep -q 'APT: update -qq' "$D/apt.log" \
+   && grep -q 'SUDO: env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends cryptsetup-bin' "$D/apt.log" \
+   && grep -q 'qemu-system-arm qemu-system-gui qemu-efi-aarch64' "$D/apt.log" \
+   && grep -q 'apt-calls-before=2 after=2' "$D/result.txt"; then
+    ok "check_deps installs missing packages via apt-get (once), then reports OK"
+else
+    bad "check_deps auto-install: $(cat "$D/result.txt" 2>/dev/null) / $(cat "$D/output.log" 2>/dev/null) / $(cat "$D/apt.log" 2>/dev/null)"
+fi
+if grep -qw zenity "$D/list_gui.txt" && ! grep -qw zenity "$D/list_wsl.txt"; then
+    ok "zenity requested only on graphical Linux desktops (not WSL)"
+else
+    bad "zenity deps: gui=[$(cat "$D/list_gui.txt" 2>/dev/null)] wsl=[$(cat "$D/list_wsl.txt" 2>/dev/null)]"
+fi
+
+# Windows setup-ISO helper accepts mkisofs when genisoimage is absent
+mkdir -p "$TMP/iso/bin" "$TMP/iso/vault"
+printf '#!/bin/sh\necho "MKISOFS $*" >> "$TESTLOG"\n' > "$TMP/iso/bin/mkisofs"
+for tool in mktemp sed cp rm; do ln -s "$(command -v "$tool")" "$TMP/iso/bin/$tool"; done
+chmod +x "$TMP/iso/bin/mkisofs"
+TESTLOG="$TMP/iso/mkisofs.log"; export TESTLOG
+(
+    eval "$(awk '/^make_windows_tools_iso\(\)/{f=1} f{print} f&&/^\}/{exit}' "$REPO/install.sh")"
+    msg() { :; }; warn() { echo "WARN: $*"; }
+    SCRIPT_DIR="$REPO"; MOUNTPOINT="$TMP/iso/vault"; GUEST_ARCH=aarch64
+    PATH="$TMP/iso/bin" make_windows_tools_iso >/dev/null 2>&1
+) || true
+if grep -q 'MKISOFS .*-J -R -V WINTOOLS' "$TESTLOG" 2>/dev/null; then
+    ok "Windows tools ISO falls back to mkisofs"
+else
+    bad "mkisofs fallback: $(cat "$TESTLOG" 2>/dev/null)"
+fi
+
+echo
 echo "-------------------------------------"
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

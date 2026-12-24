@@ -66,7 +66,13 @@ HOST_ARCH="$(uname -m)"
 case "$HOST_ARCH" in
     aarch64|arm64) GUEST_ARCH="aarch64" ;;
     x86_64|amd64)  GUEST_ARCH="x86_64"  ;;
-    *) GUEST_ARCH="$HOST_ARCH" ;;
+    armv7l|armhf)  GUEST_ARCH="arm" ;;
+    i686|i386)     GUEST_ARCH="i386" ;;
+    riscv64)       GUEST_ARCH="riscv64" ;;
+    ppc64le|ppc64) GUEST_ARCH="ppc64le" ;;
+    s390x)         GUEST_ARCH="s390x" ;;
+    loongarch64)   GUEST_ARCH="loongarch64" ;;
+    *)             GUEST_ARCH="$HOST_ARCH" ;;
 esac
 
 load_conf() {
@@ -93,20 +99,230 @@ vault_mounted() { mountpoint -q "$MOUNTPOINT" 2>/dev/null || [ -d "$MOUNTPOINT" 
 
 on_linux() { [ "$OS" = linux ] || [ "$OS" = wsl ]; }
 
+# --------------------------------------------------------- dependencies
+# UEFI firmware locations, in the order the generated launcher checks them.
+fw_candidates() {
+    case "${1:-$GUEST_ARCH}" in
+        aarch64|arm)
+            printf '%s\n' \
+                /usr/share/AAVMF/AAVMF_CODE.fd \
+                /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
+                /usr/share/edk2/aarch64/QEMU_CODE.fd \
+                /usr/share/edk2/aarch64/QEMU_EFI.fd \
+                /opt/homebrew/share/qemu/edk2-aarch64-code.fd \
+                /usr/local/share/qemu/edk2-aarch64-code.fd ;;
+        x86_64|i386)
+            printf '%s\n' \
+                /usr/share/OVMF/OVMF_CODE.fd \
+                /usr/share/OVMF/OVMF_CODE_4M.fd \
+                /usr/share/edk2/x64/OVMF_CODE.fd \
+                /usr/share/edk2/ovmf/OVMF_CODE.fd \
+                /opt/homebrew/share/qemu/edk2-x86_64-code.fd \
+                /usr/local/share/qemu/edk2-x86_64-code.fd ;;
+    esac
+}
+needs_firmware() {
+    case "$GUEST_ARCH" in
+        aarch64|arm|x86_64|i386) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+firmware_found() {
+    local f
+    while IFS= read -r f; do
+        [ -f "$f" ] && return 0
+    done < <(fw_candidates)
+    return 1
+}
+iso_tool() {
+    command -v genisoimage >/dev/null 2>&1 || command -v mkisofs >/dev/null 2>&1 \
+        || command -v xorriso >/dev/null 2>&1
+}
+# On a graphical Linux desktop the .mp4 handler prompts with zenity/kdialog/yad.
+need_gui_askpass() {
+    [ "$OS" = linux ] || return 1
+    { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; } || return 1
+    if command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1 \
+       || command -v yad >/dev/null 2>&1; then
+        return 1
+    fi
+    return 0
+}
+missing_linux_cmds() {
+    local c out=""
+    for c in cryptsetup qemu-img curl mkfs.ext4 python3 unzip "qemu-system-$GUEST_ARCH"; do
+        command -v "$c" >/dev/null 2>&1 || out="$out $c"
+    done
+    iso_tool || out="$out genisoimage"
+    echo "${out# }"
+}
+pkg_manager() {
+    local pm
+    for pm in apt-get dnf yum pacman zypper; do
+        if command -v "$pm" >/dev/null 2>&1; then echo "$pm"; return 0; fi
+    done
+    return 0
+}
+# Package names for each supported package manager (installed when missing).
+linux_package_list() {
+    local pm="$1" pkgs=""
+    case "$pm" in
+        apt-get)
+            pkgs="cryptsetup-bin qemu-utils curl e2fsprogs python3 unzip genisoimage"
+            case "$GUEST_ARCH" in
+                aarch64|arm)  pkgs="$pkgs qemu-system-arm qemu-system-gui qemu-efi-aarch64" ;;
+                x86_64|i386)  pkgs="$pkgs qemu-system-x86 qemu-system-gui ovmf" ;;
+                riscv64|ppc64le|ppc64|s390x|loongarch64)
+                              pkgs="$pkgs qemu-system-misc qemu-system-gui" ;;
+            esac ;;
+        dnf|yum)
+            pkgs="cryptsetup qemu-img curl e2fsprogs python3 unzip genisoimage"
+            case "$GUEST_ARCH" in
+                aarch64)      pkgs="$pkgs qemu-system-aarch64 edk2-aarch64" ;;
+                arm)          pkgs="$pkgs qemu-system-arm edk2-arm" ;;
+                x86_64|i386)  pkgs="$pkgs qemu-system-x86 edk2-ovmf" ;;
+                riscv64|ppc64le|ppc64|s390x|loongarch64)
+                              pkgs="$pkgs qemu-system-misc" ;;
+            esac ;;
+        pacman)
+            # qemu-base carries the native-architecture system emulator and
+            # its GTK/display/usb modules on Arch.
+            pkgs="cryptsetup qemu-base curl e2fsprogs python unzip cdrtools"
+            case "$GUEST_ARCH" in
+                aarch64|arm) pkgs="$pkgs edk2-armvirt" ;;
+                x86_64|i386) pkgs="$pkgs edk2-ovmf" ;;
+            esac ;;
+        zypper)
+            pkgs="cryptsetup qemu-tools curl e2fsprogs python3 unzip genisoimage"
+            case "$GUEST_ARCH" in
+                aarch64|arm)  pkgs="$pkgs qemu-arm qemu-uefi-aarch64" ;;
+                x86_64|i386)  pkgs="$pkgs qemu-x86 qemu-ovmf-x86_64" ;;
+                ppc64le|ppc64) pkgs="$pkgs qemu-ppc" ;;
+                s390x)        pkgs="$pkgs qemu-s390x" ;;
+                riscv64|loongarch64) pkgs="$pkgs qemu-extra" ;;
+            esac ;;
+    esac
+    if need_gui_askpass; then pkgs="$pkgs zenity"; fi
+    echo "$pkgs"
+}
+as_root() {
+    if [ "$(id -u)" -eq 0 ]; then
+        "$@"
+    elif command -v sudo >/dev/null 2>&1; then
+        sudo "$@"
+    else
+        die "sudo is required to install missing dependencies. Install sudo or run as root."
+    fi
+}
+install_linux_packages() {
+    local pm pkgs
+    pm="$(pkg_manager)"
+    case "$pm" in
+        apt-get|dnf|yum|pacman|zypper) ;;
+        *)
+            die "Missing dependencies need to be installed, but no supported package manager (apt-get, dnf, yum, pacman, zypper) was found.
+Install them with your system's package manager and run this script again." ;;
+    esac
+    pkgs="$(linux_package_list "$pm")"
+    msg "Installing dependencies with $pm: $pkgs"
+    msg "(sudo may ask for your login password)"
+    case "$pm" in
+        apt-get)
+            as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq \
+                || die "apt-get update failed - check your internet connection and try again."
+            # shellcheck disable=SC2086
+            as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $pkgs \
+                || die "apt-get install failed. Run manually: sudo apt-get install $pkgs" ;;
+        dnf)
+            # shellcheck disable=SC2086
+            as_root dnf install -y $pkgs \
+                || die "dnf install failed. Run manually: sudo dnf install $pkgs" ;;
+        yum)
+            # shellcheck disable=SC2086
+            as_root yum install -y $pkgs \
+                || die "yum install failed. Run manually: sudo yum install $pkgs" ;;
+        pacman)
+            # shellcheck disable=SC2086
+            as_root pacman -Sy --needed --noconfirm $pkgs \
+                || die "pacman install failed. Run manually: sudo pacman -S $pkgs" ;;
+        zypper)
+            # shellcheck disable=SC2086
+            as_root zypper --non-interactive --auto-agree-with-licenses install $pkgs \
+                || die "zypper install failed. Run manually: sudo zypper install $pkgs" ;;
+    esac
+}
+find_brew() {
+    if command -v brew >/dev/null 2>&1; then
+        command -v brew
+        return 0
+    fi
+    local b
+    for b in /opt/homebrew/bin/brew /usr/local/bin/brew; do
+        if [ -x "$b" ]; then echo "$b"; return 0; fi
+    done
+    return 1
+}
+check_deps_macos() {
+    command -v hdiutil >/dev/null 2>&1 || die "hdiutil missing (should ship with macOS)."
+    if command -v "qemu-system-$GUEST_ARCH" >/dev/null 2>&1; then
+        msg "Dependencies OK"
+        return 0
+    fi
+    warn "Missing dependencies: qemu-system-$GUEST_ARCH"
+    local brew
+    brew="$(find_brew || true)"
+    if [ -z "$brew" ]; then
+        msg "Homebrew not found - installing Homebrew (may ask for your password)"
+        NONINTERACTIVE=1 /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)" \
+            || die "Homebrew installation failed. Install it from https://brew.sh and run this script again."
+        brew="$(find_brew || true)"
+        [ -n "$brew" ] || die "Homebrew was installed but brew was not found. Add it to PATH and try again."
+    fi
+    if ! command -v brew >/dev/null 2>&1; then
+        eval "$("$brew" shellenv)" || true
+    fi
+    msg "Installing dependencies with Homebrew: qemu"
+    brew install qemu || die "brew install qemu failed - check your internet connection and try again."
+    command -v "qemu-system-$GUEST_ARCH" >/dev/null 2>&1 \
+        || die "qemu-system-$GUEST_ARCH is still missing after 'brew install qemu'."
+    msg "Dependencies installed"
+}
+# Check the platform requirements; install anything missing automatically.
 check_deps() {
-    local missing=()
     if on_linux; then
-        for c in cryptsetup qemu-img curl mkfs.ext4; do
-            command -v "$c" >/dev/null || missing+=("$c")
-        done
-        command -v "qemu-system-$GUEST_ARCH" >/dev/null || missing+=("qemu-system-$GUEST_ARCH")
-        [ ${#missing[@]} -eq 0 ] || die "Missing: ${missing[*]}
-Install (Debian/Ubuntu): sudo apt install cryptsetup-bin qemu-system qemu-utils curl e2fsprogs
-For 64-bit ARM guests also: sudo apt install qemu-system-arm qemu-efi-aarch64
-For x86 guests: sudo apt install qemu-system-x86 ovmf"
+        if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
+            die "sudo is required (to install dependencies, unlock and mount the vault). Install sudo or run as root."
+        fi
+        local missing desc
+        missing="$(missing_linux_cmds)"
+        desc="$missing"
+        if needs_firmware && ! firmware_found; then
+            desc="${desc:+$desc, }UEFI firmware"
+        fi
+        if need_gui_askpass; then
+            desc="${desc:+$desc, }zenity (graphical password dialog)"
+        fi
+        if [ -n "$desc" ]; then
+            warn "Missing dependencies: $desc"
+            install_linux_packages
+            missing="$(missing_linux_cmds)"
+            desc="$missing"
+            if needs_firmware && ! firmware_found; then
+                desc="${desc:+$desc, }UEFI firmware"
+            fi
+            if [ -n "$desc" ]; then
+                die "Dependencies are still missing after installation: $desc
+Install them manually with your package manager and run this script again."
+            fi
+            if need_gui_askpass; then
+                warn "No graphical password dialog (zenity/kdialog/yad) - the .mp4 handler falls back to a terminal."
+            fi
+            msg "Dependencies installed"
+        else
+            msg "Dependencies OK"
+        fi
     elif [ "$OS" = macos ]; then
-        command -v qemu-system-"$GUEST_ARCH" >/dev/null || die "QEMU missing. Run: brew install qemu"
-        command -v hdiutil >/dev/null || die "hdiutil missing (should ship with macOS)"
+        check_deps_macos
     else
         die "Unsupported platform: $(uname -s). On Windows, run this script inside WSL2 (wsl --install Ubuntu)."
     fi
@@ -273,13 +489,14 @@ echo "Booting: $NAME"
 FW=""
 if [ "$GUEST_ARCH" = aarch64 ] || [ "$GUEST_ARCH" = arm ]; then
     for f in /usr/share/AAVMF/AAVMF_CODE.fd /usr/share/qemu-efi-aarch64/QEMU_EFI.fd \
+             /usr/share/edk2/aarch64/QEMU_CODE.fd /usr/share/edk2/aarch64/QEMU_EFI.fd \
              /opt/homebrew/share/qemu/edk2-aarch64-code.fd /usr/local/share/qemu/edk2-aarch64-code.fd; do
         [ -f "$f" ] && FW="$f" && break
     done
 elif [ "$GUEST_ARCH" = x86_64 ] || [ "$GUEST_ARCH" = i386 ]; then
     for f in /usr/share/OVMF/OVMF_CODE.fd /usr/share/OVMF/OVMF_CODE_4M.fd \
-             /usr/share/edk2/x64/OVMF_CODE.fd /opt/homebrew/share/qemu/edk2-x86_64-code.fd \
-             /usr/local/share/qemu/edk2-x86_64-code.fd; do
+             /usr/share/edk2/x64/OVMF_CODE.fd /usr/share/edk2/ovmf/OVMF_CODE.fd \
+             /opt/homebrew/share/qemu/edk2-x86_64-code.fd /usr/local/share/qemu/edk2-x86_64-code.fd; do
         [ -f "$f" ] && FW="$f" && break
     done
 fi
@@ -654,8 +871,12 @@ download_extras() {
 make_windows_tools_iso() {
     local tpl="$SCRIPT_DIR/extras/autounattend.xml" out="$MOUNTPOINT/windows-tools.iso" arch work
     [ -f "$tpl" ] || { warn "autounattend template missing"; return 0; }
-    if ! command -v genisoimage >/dev/null; then
-        warn "genisoimage not installed - skipping the unattended bypass medium"
+    local iso_bin=""
+    if command -v genisoimage >/dev/null 2>&1; then iso_bin=genisoimage
+    elif command -v mkisofs >/dev/null 2>&1; then iso_bin=mkisofs
+    elif command -v xorriso >/dev/null 2>&1; then iso_bin=xorriso
+    else
+        warn "genisoimage/mkisofs/xorriso not installed - skipping the unattended bypass medium"
         return 0
     fi
     arch=arm64
@@ -666,7 +887,11 @@ make_windows_tools_iso() {
     for f in optimize-windows.ps1 optimize-windows.cmd install-drivers.ps1; do
         [ -f "$SCRIPT_DIR/extras/$f" ] && cp "$SCRIPT_DIR/extras/$f" "$work/"
     done
-    genisoimage -quiet -o "$out" -J -R -V WINTOOLS "$work"
+    if [ "$iso_bin" = xorriso ]; then
+        xorriso -as mkisofs -quiet -o "$out" -J -R -V WINTOOLS "$work"
+    else
+        "$iso_bin" -quiet -o "$out" -J -R -V WINTOOLS "$work"
+    fi
     rm -rf "$work"
     msg "Wrote $out (Windows Setup will apply the bypass automatically)"
 }
