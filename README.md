@@ -248,6 +248,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.15.0** (2026-12-23): auto fullscreen (labwc rule) + host-sized display, first-boot helper CD only, Windows resolution retry and no fast startup
 - **v0.14.0** (2026-12-23): one-shot Windows tuning: optimize-windows.ps1 auto-runs at first login (drivers, resolution, speed tweaks)
 - **v0.13.0** (2026-12-22): instant boot: snapshot resume support in the launcher plus vmctl.sh helper
 - **v0.12.1** (2026-12-22): display: zoom-to-fit so fullscreen scales instead of 1:1 with black bars
