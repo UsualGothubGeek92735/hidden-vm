@@ -10,7 +10,7 @@ ok()   { echo "PASS  $*"; pass=$((pass+1)); }
 bad()  { echo "FAIL  $*"; fail=$((fail+1)); }
 
 echo "== syntax checks =="
-for f in "$REPO/install.sh" "$REPO/release.sh" "$REPO"/extras/*.sh; do
+for f in "$REPO/install.sh" "$REPO/release.sh" "$REPO"/extras/*.sh "$REPO/extras/cryptsetup-wrapper"; do
     if bash -n "$f"; then ok "syntax $(basename "$f")"; else bad "syntax $(basename "$f")"; fi
 done
 
@@ -39,7 +39,7 @@ for os in windows linux; do
     qemu-img create -q -f qcow2 "$TMP/vault/disk-$os.qcow2" 1M
     qemu-io -c 'write -P 0xaa 0 4096' "$TMP/vault/disk-$os.qcow2" >/dev/null
 done
-printf '#!/bin/sh\necho "STUB: $*"\n' > "$TMP/bin/qemu-system-aarch64"
+printf '#!/bin/sh\necho "STUB GDK_BACKEND=${GDK_BACKEND:-} : $*"\n' > "$TMP/bin/qemu-system-aarch64"
 chmod +x "$TMP/bin/qemu-system-aarch64"
 
 msg()  { :; }
@@ -49,7 +49,7 @@ eval "$(awk '/^write_launcher\(\)/{f=1} f && /multi-OS registry/{exit} f' "$REPO
 write_launcher >/dev/null 2>&1
 if bash -n "$TMP/vault/launch-vm.sh"; then ok "generated launcher syntax"; else bad "generated launcher syntax"; fi
 
-L=(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 "$TMP/vault/launch-vm.sh")
+L=(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 DISPLAY= GDK_BACKEND= "$TMP/vault/launch-vm.sh")
 out=$("${L[@]}" </dev/null 2>&1)
 echo "$out" | grep -q "Booting: windows" && ok "default entry = windows" || bad "default entry: $out"
 echo "$out" | grep -q "Win11_test.iso" && ok "windows ISO attached" || bad "windows ISO not attached"
@@ -60,6 +60,44 @@ echo "$out" | grep -q -- '-full-screen' && bad "windowed default still fullscree
 echo "$out" | grep -q 'show-menubar=off' && ok "QEMU menu bar hidden" || bad "menubar not disabled: $out"
 echo "$out" | grep -q -- '-m 2560M' && echo "$out" | grep -q -- '-smp 3' && ok "defaults 2560M RAM / 3 vCPUs" || bad "memory/cpu defaults: $out"
 echo "$out" | grep -q 'uefi_vars.fd' && bad "writable pflash varstore attached by default" || ok "volatile UEFI vars by default (snapshot-safe)"
+if ! echo "$out" | grep -q 'gl=on' && echo "$out" | grep -q 'STUB GDK_BACKEND= :'; then
+    ok "no X display: plain GTK display, GDK backend untouched"
+else
+    bad "no-X display default: $out"
+fi
+
+# Smooth display: with an X server (DISPLAY + its socket) use GTK's OpenGL
+# display on GDK's X11 backend (X11 or XWayland; native-Wayland GL crashes
+# on labwc). GL=0 opts out; a missing socket falls back to the plain display.
+mkdir -p "$TMP/x11"; : > "$TMP/x11/X77"
+xd=(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 DISPLAY=:77 HIDDEN_VM_X11_SOCK_DIR="$TMP/x11")
+out=$("${xd[@]}" GDK_BACKEND= "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+if echo "$out" | grep -q 'STUB GDK_BACKEND=x11 :' \
+   && echo "$out" | grep -q -- '-display gtk,gl=on,zoom-to-fit=on,show-menubar=off'; then
+    ok "X display: OpenGL GTK display via GDK X11 backend (smooth 60 FPS path)"
+else
+    bad "X display GL launcher args: $out"
+fi
+out=$("${xd[@]}" GL=0 GDK_BACKEND= "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+if ! echo "$out" | grep -q 'gl=on' && echo "$out" | grep -q 'STUB GDK_BACKEND= :' \
+   && echo "$out" | grep -q -- '-display gtk,zoom-to-fit=on,show-menubar=off'; then
+    ok "GL=0 falls back to the plain GTK display"
+else
+    bad "GL=0 fallback: $out"
+fi
+out=$(env PATH="$TMP/bin:$PATH" XDG_CONFIG_HOME="$TMP/cfg" HIDDEN_VM_LABWC_FORCE=1 HIDDEN_VM_RELOAD=0 XRES=1600 YRES=900 DISPLAY=:78 HIDDEN_VM_X11_SOCK_DIR="$TMP/x11" GDK_BACKEND= "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+if ! echo "$out" | grep -q 'gl=on' && echo "$out" | grep -q 'STUB GDK_BACKEND= :'; then
+    ok "DISPLAY without an X socket: plain GTK display, no forced GDK backend"
+else
+    bad "missing X socket fallback: $out"
+fi
+out=$("${xd[@]}" QEMU_DISPLAY=sdl GDK_BACKEND= "$TMP/vault/launch-vm.sh" </dev/null 2>&1)
+echo "$out" | grep -q -- '-display sdl,zoom-to-fit=on,show-menubar=off' && ok "QEMU_DISPLAY=sdl still supported" || bad "QEMU_DISPLAY=sdl: $out"
+if grep -q 'hidden-vm launcher format 2' "$TMP/vault/launch-vm.sh"; then
+    ok "launcher carries the format 2 marker (old vaults refresh on open)"
+else
+    bad "launcher format marker missing"
+fi
 if ! grep -q 'ToggleFullscreen' "$TMP/cfg/labwc/rc.xml" && grep -q '<name>keepme</name>' "$TMP/cfg/labwc/rc.xml"; then
     ok "windowed mode adds no labwc fullscreen rule, existing config kept"
 else
@@ -179,7 +217,7 @@ case "$*" in
   "-A cryptsetup open"*)
       [ "$("${SUDO_ASKPASS:?}")" = "sudopw" ] || exit 1
       read -r pw; if [ "$pw" = "vaultpw" ]; then : > "$TESTSTATE/luks_open"; exit 0; fi; exit 1 ;;
-  "-A mount /dev/mapper/vault"*) : > "$TESTSTATE/mounted"; exit 0 ;;
+  "-A mount "*) : > "$TESTSTATE/mounted"; exit 0 ;;
   "-A chown"*|"-A umount"*|"-A cryptsetup close"*|"-A mount "*) exit 0 ;;
   *) exit 0 ;;
 esac
@@ -212,7 +250,7 @@ export TESTLOG TESTSTATE
 touch "$TESTLOG"
 out=$(env HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state" XDG_RUNTIME_DIR="$TMP/runtime" \
     PATH="$TMP/hbin:$PATH" DISPLAY=:99 WAYLAND_DISPLAY= HIDDEN_VM_OPEN_LOCK="$TMP/lock" \
-    HIDDEN_VM_OPEN_MARKER="$TMP/marker" "$REPO/extras/hidden-vm-open" "$H/holiday.mp4" 2>&1)
+    HIDDEN_VM_OPEN_MARKER="$TMP/marker" HIDDEN_VM_MAPPER_DIR="$TMP/devmap" "$REPO/extras/hidden-vm-open" "$H/holiday.mp4" 2>&1)
 if grep -q 'SUDO: -A cryptsetup open --key-file -' "$TESTLOG" \
    && grep -q 'LAUNCHED FULLSCREEN=0 PWD=.*/home/vault' "$H/launch.log" \
    && grep -q 'unlocked and mounted' "$H/.local/state/hidden-vm/open.log" \
@@ -227,7 +265,7 @@ fi
 n_before=$(grep -c 'cryptsetup open' "$TESTLOG" || true)
 out=$(env HOME="$H" XDG_CONFIG_HOME="$H/.config" XDG_STATE_HOME="$H/.local/state" XDG_RUNTIME_DIR="$TMP/runtime" \
     PATH="$TMP/hbin:$PATH" DISPLAY=:99 WAYLAND_DISPLAY= HIDDEN_VM_OPEN_LOCK="$TMP/lock" \
-    HIDDEN_VM_OPEN_MARKER="$TMP/marker" "$REPO/extras/hidden-vm-open" "$H/holiday.mp4" 2>&1)
+    HIDDEN_VM_OPEN_MARKER="$TMP/marker" HIDDEN_VM_MAPPER_DIR="$TMP/devmap" "$REPO/extras/hidden-vm-open" "$H/holiday.mp4" 2>&1)
 n_after=$(grep -c 'cryptsetup open' "$TESTLOG" || true)
 if [ "$n_before" = "$n_after" ] && [ "$(grep -c 'LAUNCHED FULLSCREEN=0' "$H/launch.log")" = 2 ]; then
     ok "opening again while mounted needs no passphrase"
@@ -255,6 +293,192 @@ if ! grep -Eq 'video/mp4|application/x-raw-disk-image' "$H2/.local/share/applica
     ok "vault handler does not hijack real MP4 videos"
 else
     bad "vault handler claims video/mp4: $(cat "$H2/.local/share/applications/hidden-vm-open.desktop")"
+fi
+
+echo
+echo "== cryptsetup wrapper: sudo cryptsetup open vault =="
+W="$TMP/wrap"
+mkdir -p "$W/home/.config/hidden-vm" "$W/home/.local/bin" "$W/home/vault" "$W/bin" "$W/dev" "$W/state" "$W/inst"
+touch "$W/home/holiday.mp4" "$W/other.mp4"
+cat > "$W/home/.config/hidden-vm/settings.conf" <<EOF
+CONTAINER="$W/home/holiday.mp4"
+MOUNTPOINT="$W/home/vault"
+SIZE="40G"
+UNSUPPORTED="off"
+ENCRYPT="yes"
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$W/home/.local/bin/hidden-vm-open"; chmod +x "$W/home/.local/bin/hidden-vm-open"
+# point the wrapper's real-binary lookup at a stub (everything else unchanged)
+sed 's#^for c in /usr/sbin/cryptsetup .*#for c in "${TEST_REAL:?}"; do#' "$REPO/extras/cryptsetup-wrapper" > "$W/wrapper"
+chmod +x "$W/wrapper"
+REAL_ID="$(command -v id)"
+cat > "$W/bin/real-cryptsetup" <<'EOF'
+#!/bin/sh
+echo "REAL: $*" >> "$TESTLOG"
+[ "${REAL_RC:-0}" = 0 ] || exit "$REAL_RC"
+case " $* " in *" --key-file "*|*" --test-passphrase "*) exit 0 ;; esac
+case " $* " in *"$TEST_CONTAINER vault "*) : > "$TESTDEV" ;; esac
+exit 0
+EOF
+cat > "$W/bin/getent" <<'EOF'
+#!/bin/sh
+if [ "$1" = passwd ] && [ "$2" = testuser ]; then
+    printf 'testuser:x:4242:4343::%s:%s/bin/sh\n' "$TESTHOME" "$TESTHOME"
+else
+    exit 2
+fi
+EOF
+cat > "$W/bin/id" <<EOF
+#!/bin/sh
+case "\$1 \$2" in
+    "-u testuser") echo 4242 ;;
+    "-g testuser") echo 4343 ;;
+    *) exec "$REAL_ID" "\$@" ;;
+esac
+EOF
+cat > "$W/bin/mountpoint" <<'EOF'
+#!/bin/sh
+[ "${1:-}" = -q ] && shift
+[ -f "$TESTSTATE/mounted" ]
+EOF
+cat > "$W/bin/mount" <<'EOF'
+#!/bin/sh
+echo "MOUNT: $*" >> "$TESTLOG"
+: > "$TESTSTATE/mounted"
+exit 0
+EOF
+cat > "$W/bin/chown" <<'EOF'
+#!/bin/sh
+echo "CHOWN: $*" >> "$TESTLOG"
+exit 0
+EOF
+cat > "$W/bin/runuser" <<'EOF'
+#!/bin/sh
+echo "RUNUSER: $*" >> "$TESTLOG"
+exit 0
+EOF
+chmod +x "$W/bin/"* "$W/wrapper"
+wrun() {
+    env -u SUDO_USER -u DISPLAY -u WAYLAND_DISPLAY PATH="$W/bin:/usr/bin:/bin" \
+        TEST_REAL="$W/bin/real-cryptsetup" TESTLOG="$W/log" TESTSTATE="$W/state" \
+        TESTDEV="$W/dev/vault" TESTHOME="$W/home" TEST_CONTAINER="$W/home/holiday.mp4" \
+        HIDDEN_VM_MAPPER_DIR="$W/dev" XDG_RUNTIME_DIR="$W/rt" "$@" 2>&1
+    local rc=$?
+    sleep 0.4
+    return $rc
+}
+
+: > "$W/log"
+out=$(wrun SUDO_USER=testuser "$W/wrapper" open vault || true)
+if grep -qx "REAL: open $W/home/holiday.mp4 vault" "$W/log" \
+   && grep -qx "MOUNT: $W/dev/vault $W/home/vault" "$W/log" \
+   && grep -qx "CHOWN: 4242:4343 $W/home/vault" "$W/log" \
+   && grep -q "RUNUSER: -u testuser -- env .*hidden-vm-open $W/home/holiday.mp4" "$W/log" \
+   && echo "$out" | grep -q "mounted $W/home/vault" \
+   && echo "$out" | grep -q "starting the VM"; then
+    ok "shorthand 'open vault' unlocks as configured container, mounts, starts VM as user"
+else
+    bad "wrapper shorthand: rc=$? out=[$out] log=[$(cat "$W/log")]"
+fi
+
+: > "$W/log"
+wrun SUDO_USER=testuser "$W/wrapper" open --key-file - "$W/home/holiday.mp4" vault >/dev/null || true
+wrun SUDO_USER=testuser "$W/wrapper" open --test-passphrase "$W/home/holiday.mp4" vault >/dev/null || true
+wrun SUDO_USER=testuser "$W/wrapper" open -d - "$W/home/holiday.mp4" vault >/dev/null || true
+if grep -qx "REAL: open --key-file - $W/home/holiday.mp4 vault" "$W/log" \
+   && grep -qx "REAL: open --test-passphrase $W/home/holiday.mp4 vault" "$W/log" \
+   && grep -qx "REAL: open -d - $W/home/holiday.mp4 vault" "$W/log" \
+   && [ "$(grep -cE '^(MOUNT|CHOWN|RUNUSER):' "$W/log")" = 0 ]; then
+    ok "opens with --key-file/-d/--test-passphrase pass straight through (handler/installer stay clean)"
+else
+    bad "key-file passthrough log=[$(cat "$W/log")]"
+fi
+
+rm -f "$W/dev/vault" "$W/state/mounted"; : > "$W/log"
+out=$(wrun SUDO_USER=testuser "$W/wrapper" open "$W/home/holiday.mp4" vault || true)
+if grep -q '^REAL: open ' "$W/log" && grep -q '^MOUNT: ' "$W/log" && grep -q '^RUNUSER: ' "$W/log"; then
+    ok "full form 'open <container> vault' is hooked too"
+else
+    bad "wrapper full form: out=[$out] log=[$(cat "$W/log")]"
+fi
+
+: > "$W/log"
+out=$(wrun SUDO_USER=testuser "$W/wrapper" open vault || true)
+if ! grep -q '^REAL:' "$W/log" && ! grep -q '^MOUNT:' "$W/log" && grep -q '^RUNUSER: -u testuser ' "$W/log"; then
+    ok "already open + mounted: no unlock or mount, just starts the VM"
+else
+    bad "wrapper already-open shortcut: out=[$out] log=[$(cat "$W/log")]"
+fi
+
+rm -f "$W/state/mounted"; : > "$W/log"
+out=$(wrun SUDO_USER=testuser "$W/wrapper" open vault || true)
+if ! grep -q '^REAL:' "$W/log" && grep -q '^MOUNT: ' "$W/log" && grep -q '^RUNUSER: ' "$W/log"; then
+    ok "already open but unmounted: mounts and starts the VM"
+else
+    bad "wrapper already-open unmounted: out=[$out] log=[$(cat "$W/log")]"
+fi
+
+: > "$W/log"
+wrun SUDO_USER=testuser "$W/wrapper" open "$W/home/holiday.mp4" data >/dev/null || true
+wrun SUDO_USER=testuser "$W/wrapper" open "$W/other.mp4" vault >/dev/null || true
+wrun SUDO_USER=testuser "$W/wrapper" close vault >/dev/null || true
+wrun SUDO_USER=testuser "$W/wrapper" isLuks "$W/home/holiday.mp4" >/dev/null || true
+if grep -qx "REAL: open $W/home/holiday.mp4 data" "$W/log" \
+   && grep -qx "REAL: open $W/other.mp4 vault" "$W/log" \
+   && grep -qx "REAL: close vault" "$W/log" \
+   && grep -qx "REAL: isLuks $W/home/holiday.mp4" "$W/log" \
+   && ! grep -qE '^(MOUNT|CHOWN|RUNUSER):' "$W/log"; then
+    ok "other mappings, other containers, close and isLuks pass straight through"
+else
+    bad "wrapper passthrough: log=[$(cat "$W/log")]"
+fi
+
+: > "$W/log"
+wrun "$W/wrapper" open vault >/dev/null || true
+wrun SUDO_USER=root "$W/wrapper" open vault >/dev/null || true
+if [ "$(grep -cx 'REAL: open vault' "$W/log")" = 2 ] && ! grep -qE '^(MOUNT|CHOWN|RUNUSER):' "$W/log"; then
+    ok "without SUDO_USER (root scripts) and as root: stock cryptsetup only"
+else
+    bad "wrapper root/no-user passthrough: log=[$(cat "$W/log")]"
+fi
+
+rm -f "$W/dev/vault" "$W/state/mounted"; : > "$W/log"
+if out=$(wrun SUDO_USER=testuser REAL_RC=1 "$W/wrapper" open vault); then rc=0; else rc=$?; fi
+if [ "$rc" = 1 ] && grep -qx "REAL: open $W/home/holiday.mp4 vault" "$W/log" && ! grep -qE '^(MOUNT|CHOWN|RUNUSER):' "$W/log"; then
+    ok "failed unlock returns cryptsetup's exit code and starts nothing"
+else
+    bad "wrapper failure: rc=$rc out=[$out] log=[$(cat "$W/log")]"
+fi
+
+# install_cryptsetup_wrapper: installs to the target path (stubbed as root) and
+# never overwrites a cryptsetup it did not install.
+(
+    eval "$(sed -n '/^install_cryptsetup_wrapper()/,/^}/p' "$REPO/install.sh")"
+    msg() { printf '%s\n' "$*"; }
+    warn() { echo "WARN: $*"; }
+    id() { echo 0; }
+    SCRIPT_DIR="$REPO"
+    HIDDEN_VM_CRYPT_WRAPPER_PATH="$W/inst/cryptsetup" install_cryptsetup_wrapper
+) > "$W/install.log" 2>&1 || true
+if [ -x "$W/inst/cryptsetup" ] && grep -q 'hidden-vm cryptsetup wrapper' "$W/inst/cryptsetup" \
+   && grep -q 'Installed cryptsetup wrapper' "$W/install.log"; then
+    ok "install_cryptsetup_wrapper installs /usr/local/bin/cryptsetup"
+else
+    bad "wrapper install: $(cat "$W/install.log")"
+fi
+printf '#!/bin/sh\necho foreign\n' > "$W/inst/foreign"; chmod +x "$W/inst/foreign"
+(
+    eval "$(sed -n '/^install_cryptsetup_wrapper()/,/^}/p' "$REPO/install.sh")"
+    msg() { printf '%s\n' "$*"; }
+    warn() { echo "WARN: $*"; }
+    id() { echo 0; }
+    SCRIPT_DIR="$REPO"
+    HIDDEN_VM_CRYPT_WRAPPER_PATH="$W/inst/foreign" install_cryptsetup_wrapper
+) > "$W/install2.log" 2>&1 || true
+if grep -q 'echo foreign' "$W/inst/foreign" && grep -q 'leaving it alone' "$W/install2.log"; then
+    ok "install_cryptsetup_wrapper leaves a foreign /usr/local/bin/cryptsetup alone"
+else
+    bad "wrapper install overwrote foreign file: $(cat "$W/install2.log")"
 fi
 
 echo

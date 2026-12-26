@@ -18,8 +18,8 @@ stage() {  # platform
     case "$p" in
         linux)
             cp extras/install-macos.sh extras/setup-autoboot.sh extras/custom_win \
-               extras/hidden-vm-open extras/hidden-vm.xml "$d/extras/"
-            chmod +x "$d/install.sh" "$d/extras/"*.sh "$d/extras/custom_win" "$d/extras/hidden-vm-open" ;;
+               extras/hidden-vm-open extras/hidden-vm.xml extras/cryptsetup-wrapper "$d/extras/"
+            chmod +x "$d/install.sh" "$d/extras/"*.sh "$d/extras/custom_win" "$d/extras/hidden-vm-open" "$d/extras/cryptsetup-wrapper" ;;
         macos)
             cp extras/install-macos.sh "$d/extras/"
             chmod +x "$d/install.sh" "$d/extras/install-macos.sh" ;;

@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# hidden-vm cryptsetup wrapper - installed as /usr/local/bin/cryptsetup.
+#
+# Makes `sudo cryptsetup open vault` (and the usual
+# `sudo cryptsetup open ~/holiday.mp4 vault`) a single command that opens the
+# container, mounts it and starts the VM. Every other cryptsetup invocation is
+# passed straight through to the real binary.
+#
+# Only interactive opens of the configured container as "vault" are hooked;
+# opens using --key-file / -d (the desktop handler and installer) and
+# --test-passphrase are untouched. If "vault" is already open (and maybe
+# already mounted), the command just mounts it if needed and starts the VM.
+set -u
+
+SELF="$(readlink -f "$0" 2>/dev/null || echo "$0")"
+REAL=""
+for c in /usr/sbin/cryptsetup /sbin/cryptsetup /usr/bin/cryptsetup /bin/cryptsetup /usr/local/sbin/cryptsetup; do
+    [ -x "$c" ] || continue
+    rc="$(readlink -f "$c" 2>/dev/null || echo "$c")"
+    [ "$rc" = "$SELF" ] && continue
+    REAL="$c"
+    break
+done
+if [ -z "$REAL" ]; then
+    echo "cryptsetup: real binary not found" >&2
+    exit 127
+fi
+
+pass_through() { exec "$REAL" "$@"; }
+
+# Only act when run through sudo by a regular desktop user. Root scripts,
+# initramfs hooks and direct root logins keep the stock cryptsetup behaviour.
+user="${SUDO_USER:-}"
+[ -n "$user" ] && [ "$user" != root ] || pass_through "$@"
+case "$user" in *[!A-Za-z0-9._-]*) pass_through "$@";; esac
+uid="$(id -u "$user" 2>/dev/null)" || pass_through "$@"
+gid="$(id -g "$user" 2>/dev/null)" || pass_through "$@"
+home="$(getent passwd "$user" 2>/dev/null | cut -d: -f6)"
+[ -n "$home" ] && [ -d "$home" ] || pass_through "$@"
+
+# Settings are read as plain data (never sourced): this script runs as root
+# and the file belongs to the user.
+conf="$home/.config/hidden-vm/settings.conf"
+conf_get() {
+    [ -f "$conf" ] || return 0
+    sed -n "s/^[[:space:]]*$1=\"\\(.*\\)\"[[:space:]]*$/\\1/p" "$conf" 2>/dev/null | tail -n 1
+}
+CONTAINER="$(conf_get CONTAINER)"
+MOUNTPOINT="$(conf_get MOUNTPOINT)"
+case "$CONTAINER" in /*) ;; *) CONTAINER="$home/holiday.mp4" ;; esac
+case "$MOUNTPOINT" in /*) ;; *) MOUNTPOINT="$home/vault" ;; esac
+[ -f "$CONTAINER" ] || pass_through "$@"
+
+map=vault
+MAPPER_DIR="${HIDDEN_VM_MAPPER_DIR:-/dev/mapper}"
+dev="$MAPPER_DIR/$map"
+
+args=("$@")
+want_launch=0
+if [ "${args[0]:-}" = open ] && [ "${#args[@]}" -ge 2 ]; then
+    shorthand=0
+    if [ "${#args[@]}" -eq 2 ] && [ "${args[1]}" = "$map" ]; then
+        # `sudo cryptsetup open vault` -> configured container, mapping "vault"
+        args=(open "$CONTAINER" "$map")
+        shorthand=1
+        want_launch=1
+    fi
+    if [ "$shorthand" = 0 ]; then
+        # Never hook scripted opens that supply their own key material or only
+        # test a passphrase.
+        keyfile=0
+        for a in "${args[@]}"; do
+            case "$a" in
+                --key-file|--key-file=*|-d|--test-passphrase|-t) keyfile=1 ;;
+            esac
+        done
+        if [ "$keyfile" = 0 ] && [ "${#args[@]}" -ge 3 ] && [ "${args[${#args[@]}-1]}" = "$map" ]; then
+            real_container="$(readlink -f "$CONTAINER" 2>/dev/null || echo "$CONTAINER")"
+            for ((i = 1; i < ${#args[@]} - 1; i++)); do
+                a="${args[$i]}"
+                case "$a" in -*) continue ;; esac
+                if [ "$(readlink -f "$a" 2>/dev/null || echo "$a")" = "$real_container" ]; then
+                    want_launch=1
+                    break
+                fi
+            done
+        fi
+    fi
+fi
+
+# Run the real cryptsetup unless this is a hooked open of an already-open
+# mapping (then there is nothing to unlock - just mount/start).
+hook=0
+if [ "$want_launch" = 1 ] && [ -e "$dev" ]; then
+    hook=1
+    rc=0
+else
+    "$REAL" "${args[@]}"
+    rc=$?
+fi
+[ "$rc" -eq 0 ] || exit "$rc"
+[ "$want_launch" = 1 ] || exit 0
+[ -e "$dev" ] || exit 0
+
+mounted() { mountpoint -q "$MOUNTPOINT" 2>/dev/null; }
+
+if ! mounted; then
+    mkdir -p "$MOUNTPOINT" || { echo "hidden-vm: cannot create $MOUNTPOINT" >&2; exit 1; }
+    if mount "$dev" "$MOUNTPOINT"; then
+        chown "$uid:$gid" "$MOUNTPOINT" 2>/dev/null || true
+        echo "hidden-vm: mounted $MOUNTPOINT" >&2
+    else
+        echo "hidden-vm: opened $map but mounting $dev at $MOUNTPOINT failed." >&2
+        exit 1
+    fi
+fi
+mounted || exit 0
+
+handler="$home/.local/bin/hidden-vm-open"
+if [ ! -x "$handler" ]; then
+    echo "hidden-vm: vault mounted at $MOUNTPOINT. Start the VM with $MOUNTPOINT/launch-vm.sh" >&2
+    exit 0
+fi
+
+rt="/run/user/$uid"
+[ -d "$rt" ] || rt="${XDG_RUNTIME_DIR:-$rt}"
+wd=""
+for s in "$rt"/wayland-*; do
+    if [ -S "$s" ]; then wd="${s##*/}"; break; fi
+done
+disp="${DISPLAY:-:0}"
+dbus=""
+[ -S "$rt/bus" ] && dbus="unix:path=$rt/bus"
+
+# Start the desktop handler as the invoking user, fully detached: it holds the
+# single-VM lock, waits for QEMU and logs to ~/.local/state/hidden-vm/open.log.
+# Output goes to /dev/null here because this file is created as root.
+cd "$home" 2>/dev/null || true
+if command -v runuser >/dev/null 2>&1; then
+    (
+        setsid runuser -u "$user" -- env \
+            HOME="$home" USER="$user" LOGNAME="$user" \
+            XDG_RUNTIME_DIR="$rt" DISPLAY="$disp" \
+            ${dbus:+DBUS_SESSION_BUS_ADDRESS="$dbus"} \
+            ${wd:+WAYLAND_DISPLAY="$wd"} ${wd:+XDG_SESSION_TYPE=wayland} \
+            PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            "$handler" "$CONTAINER" >/dev/null 2>&1 </dev/null &
+    )
+    echo "hidden-vm: starting the VM ..." >&2
+elif command -v setpriv >/dev/null 2>&1; then
+    (
+        setsid setpriv --reuid="$uid" --regid="$gid" --init-groups env \
+            HOME="$home" USER="$user" LOGNAME="$user" \
+            XDG_RUNTIME_DIR="$rt" DISPLAY="$disp" \
+            ${dbus:+DBUS_SESSION_BUS_ADDRESS="$dbus"} \
+            ${wd:+WAYLAND_DISPLAY="$wd"} ${wd:+XDG_SESSION_TYPE=wayland} \
+            PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            "$handler" "$CONTAINER" >/dev/null 2>&1 </dev/null &
+    )
+    echo "hidden-vm: starting the VM ..." >&2
+else
+    echo "hidden-vm: vault mounted at $MOUNTPOINT. Start the VM with $MOUNTPOINT/launch-vm.sh" >&2
+fi
+exit 0

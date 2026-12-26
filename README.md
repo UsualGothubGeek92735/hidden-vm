@@ -21,7 +21,8 @@ whatever you install).
 - Multi-OS vaults: sideload one or many OSes, each with its own disk, chosen from a boot menu
 - Driver installer for Windows guests (`install-drivers.ps1`): all virtio drivers in one go
 - Runs in a normal window by default (minimize it and use other apps while the VM keeps running); `FULLSCREEN=1` starts fullscreen instead, including on Wayland/labwc desktops
-- On Linux, double-click the `.mp4` file itself: it is recognised as a vault (not a video), asks for the passphrase, unlocks and mounts it for you and starts the VM (no manual `cryptsetup` / `mount`)
+- One command on Linux: `sudo cryptsetup open vault` unlocks and mounts the container and starts the VM, with no separate mount or launcher step (you can still double-click the `.mp4` file or run the launcher by hand)
+- Smooth display on Linux desktops with X11/XWayland: QEMU's window renders through OpenGL, which is noticeably smoother than the plain 2D display (~50-60 FPS instead of ~40 in our Pi 5 test); `GL=0` opts out
 - Sizes the guest display to the host screen so there are no black bars
 - Windows guests tune themselves on first login: drivers, best resolution (retried after the driver's first reboot), power plan, no animations - no manual steps
 - Win11Debloat bundled for Windows guests (`debloat-windows.cmd`): strip the bloatware
@@ -98,8 +99,34 @@ missing. Pick **1) Install**, choose a container path (default
 
 ## Daily use
 
-**Just open `holiday.mp4`** (double-click it in your file manager, or
-`~/holiday.mp4` on the command line). The installed handler:
+### One command: `sudo cryptsetup open vault`
+
+The installer adds a small wrapper at `/usr/local/bin/cryptsetup` (ahead of
+the real binary in sudo's `PATH`). It turns opening the configured container
+as `vault` into a single command:
+
+```bash
+sudo cryptsetup open vault
+```
+
+It asks for your login password if `sudo` needs it, and for the LUKS
+passphrase. Then it unlocks the container, mounts it at `~/vault` and starts
+the VM in a window (detached, as your user, through the same handler as
+double-clicking the file). Running it again while the vault is open just
+starts the VM - no passphrase needed. The full form
+`sudo cryptsetup open ~/holiday.mp4 vault` works the same way.
+
+The wrapper only touches interactive opens of your container as `vault`.
+Every other cryptsetup command (`close`, `status`, `isLuks`, ...), other
+mappings and other containers pass straight through to the real binary.
+Opens with `--key-file`/`-d` or `--test-passphrase` are never hooked (the
+desktop handler and installer use those), and root scripts without
+`SUDO_USER` keep stock behaviour. Source: `extras/cryptsetup-wrapper`.
+
+### Double-click `holiday.mp4`
+
+Opening `holiday.mp4` in a file manager (or `~/holiday.mp4` on the command
+line) runs the installed handler:
 
 1. Recognises the LUKS vault (it shows as "hidden-vm encrypted vault" rather than a video)
 2. Asks for the vault passphrase, and for your computer login password if `sudo` needs it
@@ -107,16 +134,18 @@ missing. Pick **1) Install**, choose a container path (default
 4. Next time you open the file while the vault is still mounted, no passwords are needed - the VM just starts
 
 The vault stays mounted after the VM closes (until you lock it or reboot),
-so opening the file again is instant. Lock it when you want with:
+so opening the file or running `sudo cryptsetup open vault` again is instant.
+Lock it when you want with:
 
 ```bash
 sudo umount ~/vault && sudo cryptsetup close vault
 ```
 
-The traditional manual route still works too:
+The traditional manual route still works too (without the wrapper it is
+what `sudo cryptsetup open vault` expands to):
 
 ```bash
-# unlock
+# unlock and mount
 sudo cryptsetup open ~/holiday.mp4 vault && sudo mount /dev/mapper/vault ~/vault
 # boot the VM
 ~/vault/launch-vm.sh
@@ -146,7 +175,11 @@ the clock jumps to the current time after resume, and you should save the
 snapshot from an idle desktop, not while something is installing, and during
 a normal boot (`TOOLS=1`/`INSTALL=1` attach an extra CD which is left out
 normally, so a snapshot taken with it would not match on the next launch;
-`vmctl.sh save` therefore refuses while the helper CD is attached).
+`vmctl.sh save` therefore refuses while the helper CD is attached). A
+snapshot also pins the VM's hardware configuration (vCPU count, RAM, devices),
+so resume with the same settings; if you change them, delete the snapshot
+(`vmctl.sh del`), cold boot once and save a new one. The OpenGL display
+change below does not alter any device, so existing snapshots resume fine.
 
 UEFI variables are volatile by default so the snapshot can save and restore
 cleanly (the firmware finds Windows on the disk itself). Use `NOVARS=0` if
@@ -197,6 +230,27 @@ keeps retrying automatically at the next logon if the GPU driver was not
 active yet. Other OSes: pick the matching resolution in their display
 settings.
 
+### Smooth display with OpenGL
+
+On Linux, when an X server is reachable (`DISPLAY` is set and its
+`/tmp/.X11-unix/X<n>` socket exists - true on X11 and on XWayland, which
+labwc and most Wayland desktops provide), the launcher runs QEMU's GTK
+display with `gl=on` on **GDK's X11 backend** (`GDK_BACKEND=x11`). GTK's
+native-Wayland GL path fails on some compositors, and the plain 2D display
+without GL feels choppy.
+
+- `GL=0 ~/vault/launch-vm.sh` forces the plain GTK display (no GL)
+- `QEMU_DISPLAY=sdl ~/vault/launch-vm.sh` still picks SDL instead of GTK
+- `DISPLAY` without an X socket (e.g. pure Wayland with no XWayland) falls
+  back to the plain GTK display
+- Windows throttles animations of a VM window that is completely covered by
+  another window, so keep the QEMU window visible when judging smoothness
+
+Measured on a Raspberry Pi 5 (4GB, 1600x900, 3 vCPU, 2560M RAM) with a WPF
+`CompositionTarget.Rendering` probe in the Windows guest: the plain GTK
+display averaged about 39-40 FPS; GDK's X11 backend with `gl=on` averaged
+about 50-55 FPS and reached 60 FPS while its window is in the foreground.
+
 ## Auto-boot on mount (Linux)
 
 If you'd rather not run the launcher by hand, install the systemd watcher:
@@ -207,7 +261,8 @@ If you'd rather not run the launcher by hand, install the systemd watcher:
 
 From then on, the VM starts by itself the moment the vault is mounted
 (a systemd user service polls the mountpoint). It cooperates with the
-double-click handler through a lock, so only one VM starts. Disable it with
+double-click handler and the `sudo cryptsetup open vault` wrapper through a
+lock, so only one VM starts. Disable it with
 `systemctl --user disable --now vault-autoboot.service`.
 
 ## Multiple OSes

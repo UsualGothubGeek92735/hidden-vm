@@ -140,10 +140,11 @@ if pgrep -f '^qemu-system-' >/dev/null 2>&1; then
     exit 0
 fi
 
+VAULT_DEV="${HIDDEN_VM_MAPPER_DIR:-/dev/mapper}/vault"
 mounted() { mountpoint -q "$MOUNTPOINT" 2>/dev/null; }
 opened_luks=0
 if ! mounted; then
-    if [ "$ENCRYPT" = yes ] && [ ! -e /dev/mapper/vault ]; then
+    if [ "$ENCRYPT" = yes ] && [ ! -e "$VAULT_DEV" ]; then
         unlocked=0
         tries=0
         while [ "$tries" -lt 5 ]; do
@@ -176,7 +177,7 @@ if ! mounted; then
     fi
     mkdir -p "$MOUNTPOINT" 2>/dev/null || true
     if [ "$ENCRYPT" = yes ]; then
-        TARGET=/dev/mapper/vault
+        TARGET="$VAULT_DEV"
         MOUNT_CMD=(mount "$TARGET" "$MOUNTPOINT")
     else
         TARGET="$CONTAINER"
@@ -200,7 +201,7 @@ fi
 REPO="${HIDDEN_VM_REPO:-$HOME/hidden-vm}"
 export FULLSCREEN="${FULLSCREEN:-0}"
 if [ -x "$REPO/install.sh" ] && [ -f "$MOUNTPOINT/launch-vm.sh" ] \
-   && grep -q 'FULLSCREEN:-1' "$MOUNTPOINT/launch-vm.sh" 2>/dev/null; then
+   && ! grep -q 'hidden-vm launcher format 2' "$MOUNTPOINT/launch-vm.sh" 2>/dev/null; then
     log "refreshing launcher from $REPO"
     ( cd "$REPO" && ./install.sh refresh >>"$LOG" 2>&1 ) || log "launcher refresh failed"
 fi
