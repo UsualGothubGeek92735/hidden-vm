@@ -356,6 +356,7 @@ installer and it places a `bypass.cmd` helper inside the vault. At the
 
 ## Updates
 
+- **v0.16.0** (2026-12-25): smooth OpenGL display via GDK X11 + one-command 'sudo cryptsetup open vault'
 - **v0.15.4** (2026-12-24): auto-install missing dependencies during install/update
 - **v0.15.3** (2026-12-24): keep real videos in VLC; recognise plain-ext4 vaults
 - **v0.15.2** (2026-12-24): open-file autoboot handler + windowed VM default
